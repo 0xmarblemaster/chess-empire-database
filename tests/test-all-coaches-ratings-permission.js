@@ -104,9 +104,27 @@ async function withSyntheticUser(supabase, fn) {
     try {
         await fn(userId);
     } finally {
-        // user_roles FK cascades on user delete, so this clears both rows.
-        await supabase.auth.admin.deleteUser(userId).catch(() => {});
+        await cleanupSyntheticUser(supabase, userId, email);
     }
+}
+
+// Deleting the auth user straight away fails with "Database error deleting
+// user": the FK cascade into user_roles fires triggers that the
+// supabase_auth_admin role can't run. Dropping the user_roles row first as
+// service_role avoids that. Cleanup failures are test failures — a silent
+// catch here leaked two fake coach accounts into prod (removed 2026-11-29).
+async function cleanupSyntheticUser(supabase, userId, email) {
+    const roleDel = await supabase.from('user_roles').delete().eq('user_id', userId);
+    assert(!roleDel.error,
+        `cleanup: delete user_roles row: ${roleDel.error ? roleDel.error.message : 'ok'}`);
+
+    const { error: delErr } = await supabase.auth.admin.deleteUser(userId);
+    assert(!delErr,
+        `cleanup: delete auth user: ${delErr ? delErr.message : 'ok'}`);
+
+    const { data: still } = await supabase.auth.admin.getUserById(userId);
+    assert(!(still && still.user),
+        `cleanup: synthetic user ${email} is gone`);
 }
 
 async function runLive() {
