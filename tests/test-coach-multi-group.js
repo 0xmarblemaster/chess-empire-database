@@ -519,6 +519,19 @@ async function runLive() {
         return data || [];
     }
 
+    // Migration 081 forbids direct inserts of a slot reference; every add/move
+    // must go through move_student_slot_manual (from = null → first-time add).
+    function manualMove({ to, from = null, effectiveFrom = null }) {
+        return supabase.rpc('move_student_slot_manual', {
+            p_student_id: TEST_STUDENT,
+            p_branch_id: TEST_BRANCH,
+            p_day_group: SCHEDULE,
+            p_to_slot_index: to,
+            p_from_slot_index: from,
+            p_effective_from: effectiveFrom,
+        });
+    }
+
     function inMemoryResolve(rows, monthEnd) {
         return resolveAssignments(rows, monthEnd).filter(r => r.studentId === TEST_STUDENT);
     }
@@ -531,20 +544,8 @@ async function runLive() {
 
         // (A) Add S to slot A.
         {
-            const { error } = await supabase
-                .from('student_time_slot_assignments')
-                .upsert([{
-                    student_id: TEST_STUDENT,
-                    branch_id: TEST_BRANCH,
-                    schedule_type: SCHEDULE,
-                    time_slot_index: SLOT_A,
-                    effective_from: '1970-01-01',
-                    hidden: false,
-                    updated_at: new Date().toISOString(),
-                }], {
-                    onConflict: 'student_id,branch_id,schedule_type,time_slot_index,effective_from',
-                });
-            assert(!error, `add to slot A succeeds (live insert): ${error ? error.message : 'ok'}`);
+            const { error } = await manualMove({ to: SLOT_A });
+            assert(!error, `add to slot A succeeds (move_student_slot_manual, first-time add): ${error ? error.message : 'ok'}`);
             const rows = await rowsForTest();
             const resolved = inMemoryResolve(rows, MONTH_NOW).map(r => r.timeSlotIndex).sort();
             assertEqual(resolved, [SLOT_A], 'live: S resolved to slot A only after add');
@@ -552,20 +553,8 @@ async function runLive() {
 
         // (B) Add S to slot B — both slots now active.
         {
-            const { error } = await supabase
-                .from('student_time_slot_assignments')
-                .upsert([{
-                    student_id: TEST_STUDENT,
-                    branch_id: TEST_BRANCH,
-                    schedule_type: SCHEDULE,
-                    time_slot_index: SLOT_B,
-                    effective_from: '1970-01-01',
-                    hidden: false,
-                    updated_at: new Date().toISOString(),
-                }], {
-                    onConflict: 'student_id,branch_id,schedule_type,time_slot_index,effective_from',
-                });
-            assert(!error, `add to slot B succeeds (live insert): ${error ? error.message : 'ok'}`);
+            const { error } = await manualMove({ to: SLOT_B });
+            assert(!error, `add to slot B succeeds (move_student_slot_manual, first-time add): ${error ? error.message : 'ok'}`);
             const rows = await rowsForTest();
             const resolved = inMemoryResolve(rows, MONTH_NOW).map(r => r.timeSlotIndex).sort();
             assertEqual(resolved, [SLOT_A, SLOT_B],
@@ -596,30 +585,12 @@ async function runLive() {
                 'live: past month (March) preserves S in slot A even after a June hide');
         }
 
-        // (E) Drag B → C — hide slot B, upsert slot C.
+        // (E) Drag B → C — one move_student_slot_manual call: hides B from
+        //     HIDE_FROM_DATE (versioned) and assigns C at the 1970 baseline.
+        //     Same RPC the dashboard drag uses (migration 081).
         {
-            const { error: hideErr } = await supabase.rpc('hide_student_versioned', {
-                p_student_id: TEST_STUDENT,
-                p_branch_id: TEST_BRANCH,
-                p_schedule_type: SCHEDULE,
-                p_time_slot_index: SLOT_B,
-                p_effective_from: HIDE_FROM_DATE,
-            });
-            assert(!hideErr, `hide_student_versioned RPC succeeds for slot B (drag away): ${hideErr ? hideErr.message : 'ok'}`);
-            const { error: upErr } = await supabase
-                .from('student_time_slot_assignments')
-                .upsert([{
-                    student_id: TEST_STUDENT,
-                    branch_id: TEST_BRANCH,
-                    schedule_type: SCHEDULE,
-                    time_slot_index: SLOT_C,
-                    effective_from: '1970-01-01',
-                    hidden: false,
-                    updated_at: new Date().toISOString(),
-                }], {
-                    onConflict: 'student_id,branch_id,schedule_type,time_slot_index,effective_from',
-                });
-            assert(!upErr, `add to slot C succeeds (live insert, drag target): ${upErr ? upErr.message : 'ok'}`);
+            const { error } = await manualMove({ to: SLOT_C, from: SLOT_B, effectiveFrom: HIDE_FROM_DATE });
+            assert(!error, `drag B → C succeeds (move_student_slot_manual): ${error ? error.message : 'ok'}`);
 
             const rows = await rowsForTest();
             const resolved = inMemoryResolve(rows, MONTH_NOW).map(r => r.timeSlotIndex).sort();
