@@ -6,13 +6,14 @@
  *      tests/test-tournament-upload-rls-permissions.js).
  *   B. Live DB — runs against the production Supabase project (papgci...)
  *      via the service role key, verifies:
- *        1. Every existing role = 'coach' row has can_manage_ratings = true
- *           (and, via the sync trigger from 058, can_manage_tournaments).
- *        2. A new coach row inserted with can_manage_ratings = false ends
+ *        1. A new coach row inserted with can_manage_ratings = false ends
  *           up with both flags true after the default-grant trigger fires.
- *        3. Flipping role from 'viewer' (the non-coach role allowed by
+ *        2. Flipping role from 'viewer' (the non-coach role allowed by
  *           the CHECK constraint, equivalent to the "student"/"non-coach"
  *           case in the spec) to 'coach' also flips both flags to true.
+ *      It does NOT require every existing coach to keep both flags: since
+ *      087 (2026-09-17) ratings and tournaments are separate per-user
+ *      App Access toggles, so an admin turning one off is valid data.
  *      Each live test creates a synthetic auth.users row, runs its check,
  *      and cleans up — no production data is touched.
  *
@@ -137,24 +138,6 @@ async function runLive() {
         return;
     }
     const supabase = createClient(SUPABASE_URL, SERVICE_KEY);
-
-    console.log('\n=== Live: every coach has can_manage_ratings = true ===========\n');
-    {
-        const { data, error } = await supabase
-            .from('user_roles')
-            .select('user_id, role, can_manage_ratings, can_manage_tournaments')
-            .eq('role', 'coach');
-        assert(!error, `query coaches: ${error ? error.message : 'ok'}`);
-        if (!error) {
-            const total = data.length;
-            const missing = data.filter(r => r.can_manage_ratings !== true);
-            const missingT = data.filter(r => r.can_manage_tournaments !== true);
-            assert(missing.length === 0,
-                `all ${total} coaches have can_manage_ratings = true (missing: ${missing.length})`);
-            assert(missingT.length === 0,
-                `all ${total} coaches have can_manage_tournaments = true (missing: ${missingT.length})`);
-        }
-    }
 
     console.log('\n=== Live: default-grant trigger on INSERT =====================\n');
     {
