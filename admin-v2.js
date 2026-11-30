@@ -6708,6 +6708,21 @@ const ATTENDANCE_TIME_SLOTS_DEBUT_SAT_SUN_ASYLKHAN = [
     '12:00-13:30'
 ];
 
+// Debut branch Monday-Wednesday schedule for coach Azamat Alemkhanovich:
+// same full day as his Tue-Thu (9:00-19:00, hourly).
+const ATTENDANCE_TIME_SLOTS_DEBUT_MON_WED_AZAMAT = [
+    '9:00-10:00',
+    '10:00-11:00',
+    '11:00-12:00',
+    '12:00-13:00',
+    '13:00-14:00',
+    '14:00-15:00',
+    '15:00-16:00',
+    '16:00-17:00',
+    '17:00-18:00',
+    '18:00-19:00'
+];
+
 // Debut branch Tuesday-Thursday schedule for coach Azamat Alemkhanovich:
 // full day 9:00-19:00, hourly. Slots may be empty but must stay visible.
 const ATTENDANCE_TIME_SLOTS_DEBUT_TUE_THU_AZAMAT = [
@@ -6937,8 +6952,11 @@ function getTimeSlotsForBranch(branchName, scheduleType = null, coachName = null
             }
         }
 
-        // Coach Azamat Alemkhanovich works Tue-Thu (9:00-19:00) and Sat-Sun (9:00-13:00)
+        // Coach Azamat Alemkhanovich works Mon-Wed + Tue-Thu (9:00-19:00) and Sat-Sun (9:00-13:00)
         if (normalizedCoach.includes('azamat') || normalizedCoach.includes('азамат')) {
+            if (scheduleType === 'mon_wed') {
+                return ATTENDANCE_TIME_SLOTS_DEBUT_MON_WED_AZAMAT;
+            }
             if (scheduleType === 'tue_thu') {
                 return ATTENDANCE_TIME_SLOTS_DEBUT_TUE_THU_AZAMAT;
             }
@@ -7301,7 +7319,7 @@ const HALYK_COACH_ALEKSANDR_ID = 'de188ac1';
 const HALYK_COACH_ANDREI_ID = '3a6d5a08';
 
 // Debut coach Azamat Alemkhanovich (28c56c39-7318-41f1-8f8b-a996dd721f02):
-// works Tue-Thu and Sat-Sun only. Matched by id prefix with name fallback,
+// works Mon-Wed, Tue-Thu and Sat-Sun only. Matched by id prefix with name fallback,
 // same convention as the Halyk coach ids above.
 const DEBUT_COACH_AZAMAT_ID = '28c56c39';
 
@@ -7342,7 +7360,7 @@ function getHalykScheduleTypesForCoach(coachId, coachName) {
 }
 
 // Which schedule types Debut offers for a given coach:
-//   Azamat Alemkhanovich → ['tue_thu', 'sat_sun'] (his only working days)
+//   Azamat Alemkhanovich → ['mon_wed', 'tue_thu', 'sat_sun'] (his only working days)
 //   Anyone else / no coach / "all" → null, meaning "use the generic Debut list".
 // Unlike Halyk, Debut stays non-coach-aware for everyone except Azamat.
 function getDebutScheduleTypesForCoach(coachId, coachName) {
@@ -7350,7 +7368,7 @@ function getDebutScheduleTypesForCoach(coachId, coachName) {
     const name = (coachName || '').toLowerCase();
     const isAzamat = id.startsWith(DEBUT_COACH_AZAMAT_ID) ||
         name.includes('azamat') || name.includes('азамат');
-    if (isAzamat) return ['tue_thu', 'sat_sun'];
+    if (isAzamat) return ['mon_wed', 'tue_thu', 'sat_sun'];
     return null;
 }
 
@@ -7380,7 +7398,7 @@ function applyHalykScheduleResetForCoach() {
 
 // Debut counterpart of the Halyk reset: only kicks in when the selected coach
 // is schedule-restricted (Azamat). E.g. switching from Nail (mon_wed_fri) to
-// Azamat resets the schedule to tue_thu. The empty "All Schedules" value stays.
+// Azamat resets the schedule to mon_wed. The empty "All Schedules" value stays.
 function applyDebutScheduleResetForCoach() {
     if (!attendanceCurrentBranch) return;
     const n = attendanceCurrentBranch.toLowerCase();
@@ -7417,7 +7435,7 @@ function populateAttendanceScheduleDropdown() {
 
     // Determine which schedule types to show based on branch
     const isDebutBranch = attendanceCurrentBranch && attendanceCurrentBranch.toLowerCase().includes('debut');
-    // Debut is coach-aware for Azamat only (Tue-Thu + Sat-Sun); null keeps the
+    // Debut is coach-aware for Azamat only (Mon-Wed + Tue-Thu + Sat-Sun); null keeps the
     // generic Debut list for every other coach / no coach selected.
     const debutScheduleTypes = isDebutBranch
         ? getDebutScheduleTypesForCoach(attendanceCurrentCoach, attendanceCurrentCoachName)

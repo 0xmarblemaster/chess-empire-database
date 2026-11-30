@@ -9,7 +9,7 @@
  *      add-student modal (no "All"). mon_wed_fri must be absent from all three.
  *   2. applyDebutScheduleResetForCoach: a previously-saved mon_wed_fri filter
  *      falls back to mon_wed (the retired option no longer exists).
- *   3. The Azamat coach-specific list is untouched (still [tue_thu, sat_sun]).
+ *   3. The Azamat coach-specific list keeps its own days ([mon_wed, tue_thu, sat_sun]).
  *
  * Run: node tests/test-attendance-debut-retire-mon-wed-fri.js
  */
@@ -148,8 +148,8 @@ console.log('\n=== Azamat coach-specific list unchanged ========================
         branch: 'Debut', coach: AZAMAT_ID, coachName: 'Azamat Alemkhanovich', schedule: '',
     });
     api.populate();
-    assertEqual(optionValues(selects.attendanceScheduleFilter.innerHTML), ['', 'tue_thu', 'sat_sun'],
-        'Debut/Azamat desktop still [all, tue_thu, sat_sun]');
+    assertEqual(optionValues(selects.attendanceScheduleFilter.innerHTML), ['', 'mon_wed', 'tue_thu', 'sat_sun'],
+        'Debut/Azamat desktop still [all, mon_wed, tue_thu, sat_sun]');
 }
 
 console.log(`\n${'='.repeat(70)}`);

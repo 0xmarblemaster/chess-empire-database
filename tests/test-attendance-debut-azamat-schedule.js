@@ -1,18 +1,19 @@
 /**
  * Tests for the Debut coach-aware schedule feature (Azamat Alemkhanovich).
  *
- * Azamat (28c56c39…) works Tue-Thu 09:00-19:00 and Sat-Sun 09:00-13:00 only.
+ * Azamat (28c56c39…) works Mon-Wed + Tue-Thu 09:00-19:00 and Sat-Sun 09:00-13:00 only.
  * Covers:
- *   1. getDebutScheduleTypesForCoach: Azamat → ['tue_thu','sat_sun'] (by id
+ *   1. getDebutScheduleTypesForCoach: Azamat → ['mon_wed','tue_thu','sat_sun'] (by id
  *      AND by name, EN/RU); other coaches → null (generic Debut list).
  *   2. populateAttendanceScheduleDropdown shows only Azamat's days on all
  *      three selects; other Debut coaches keep the full generic list.
  *   3. applyDebutScheduleResetForCoach resets an invalid schedule on coach
  *      switch, keeps valid ones and the empty "All" filter, and is a no-op
  *      for other branches/coaches.
- *   4. getTimeSlotsForBranch fallback arrays: Azamat tue_thu → 10 hourly
- *      slots 9:00-19:00; sat_sun → 4 hourly slots 9:00-13:00.
- *   5. Migration 075 seeds both schedules idempotently.
+ *   4. getTimeSlotsForBranch fallback arrays: Azamat mon_wed and tue_thu → 10
+ *      hourly slots 9:00-19:00; sat_sun → 4 hourly slots 9:00-13:00.
+ *   5. Migration 075 seeds tue_thu + sat_sun, migration 109 seeds mon_wed,
+ *      both idempotently.
  *
  * Run: node tests/test-attendance-debut-azamat-schedule.js
  */
@@ -81,9 +82,9 @@ console.log('\n=== getDebutScheduleTypesForCoach ===============================
         '\nreturn getDebutScheduleTypesForCoach;');
     const fn = factory();
 
-    assertEqual(fn(AZAMAT_ID, null), ['tue_thu', 'sat_sun'], 'Azamat by id → [tue_thu, sat_sun]');
-    assertEqual(fn(null, 'Azamat Alemkhanovich'), ['tue_thu', 'sat_sun'], 'Azamat by name → [tue_thu, sat_sun]');
-    assertEqual(fn(null, 'Азамат Алемханович'), ['tue_thu', 'sat_sun'], 'Azamat by Russian name → [tue_thu, sat_sun]');
+    assertEqual(fn(AZAMAT_ID, null), ['mon_wed', 'tue_thu', 'sat_sun'], 'Azamat by id → [mon_wed, tue_thu, sat_sun]');
+    assertEqual(fn(null, 'Azamat Alemkhanovich'), ['mon_wed', 'tue_thu', 'sat_sun'], 'Azamat by name → [mon_wed, tue_thu, sat_sun]');
+    assertEqual(fn(null, 'Азамат Алемханович'), ['mon_wed', 'tue_thu', 'sat_sun'], 'Azamat by Russian name → [mon_wed, tue_thu, sat_sun]');
     assertEqual(fn(null, NAIL_NAME), null, 'Nail → null (generic Debut list)');
     assertEqual(fn('some-other-id', 'Assylkhan Agbaevich'), null, 'Assylkhan → null');
     assertEqual(fn(null, null), null, 'no coach → null');
@@ -137,18 +138,18 @@ function optionValues(html) {
     return [...html.matchAll(/value="([^"]*)"/g)].map(m => m[1]);
 }
 
-// Debut + Azamat → only tue_thu + sat_sun on all three selects.
+// Debut + Azamat → only mon_wed + tue_thu + sat_sun on all three selects.
 {
     const { api, selects } = loadDropdownSandbox({
         branch: 'Debut', coach: AZAMAT_ID, coachName: 'Azamat Alemkhanovich', schedule: '',
     });
     api.populate();
-    assertEqual(optionValues(selects.attendanceScheduleFilter.innerHTML), ['', 'tue_thu', 'sat_sun'],
-        'Debut/Azamat desktop → [All, tue_thu, sat_sun]');
-    assertEqual(optionValues(selects.mobileScheduleFilter.innerHTML), ['', 'tue_thu', 'sat_sun'],
-        'Debut/Azamat mobile → [All, tue_thu, sat_sun]');
-    assertEqual(optionValues(selects.addStudentScheduleSelect.innerHTML), ['tue_thu', 'sat_sun'],
-        'Debut/Azamat add-student → [tue_thu, sat_sun] (no All)');
+    assertEqual(optionValues(selects.attendanceScheduleFilter.innerHTML), ['', 'mon_wed', 'tue_thu', 'sat_sun'],
+        'Debut/Azamat desktop → [All, mon_wed, tue_thu, sat_sun]');
+    assertEqual(optionValues(selects.mobileScheduleFilter.innerHTML), ['', 'mon_wed', 'tue_thu', 'sat_sun'],
+        'Debut/Azamat mobile → [All, mon_wed, tue_thu, sat_sun]');
+    assertEqual(optionValues(selects.addStudentScheduleSelect.innerHTML), ['mon_wed', 'tue_thu', 'sat_sun'],
+        'Debut/Azamat add-student → [mon_wed, tue_thu, sat_sun] (no All)');
 }
 
 // Debut + Nail (or no coach) → generic full list unchanged.
@@ -171,14 +172,22 @@ function optionValues(html) {
         'Debut/all-coaches desktop shows the generic list (mon_wed_fri retired)');
 }
 
-// Reset: Nail(mon_wed_fri) → switch to Azamat → resets to tue_thu.
+// Reset: Nail(mon_wed_fri) → switch to Azamat → resets to his first day, mon_wed.
 {
     const { api } = loadDropdownSandbox({
         branch: 'Debut', coach: AZAMAT_ID, coachName: 'Azamat Alemkhanovich', schedule: 'mon_wed_fri',
     });
     api.reset();
-    assertEqual(api.getSchedule(), 'tue_thu',
-        'switching to Azamat while mon_wed_fri selected resets to tue_thu');
+    assertEqual(api.getSchedule(), 'mon_wed',
+        'switching to Azamat while mon_wed_fri selected resets to mon_wed');
+}
+// Reset: mon_wed is now one of Azamat's days, so it is kept.
+{
+    const { api } = loadDropdownSandbox({
+        branch: 'Debut', coach: AZAMAT_ID, coachName: 'Azamat Alemkhanovich', schedule: 'mon_wed',
+    });
+    api.reset();
+    assertEqual(api.getSchedule(), 'mon_wed', 'mon_wed kept for Azamat');
 }
 
 // Reset: valid schedule and empty "All" filter are kept.
@@ -243,6 +252,11 @@ return getTimeSlotsForBranch;
         ['9:00-10:00', '10:00-11:00', '11:00-12:00', '12:00-13:00', '13:00-14:00',
          '14:00-15:00', '15:00-16:00', '16:00-17:00', '17:00-18:00', '18:00-19:00'],
         'Azamat tue_thu → 10 hourly slots 9:00-19:00');
+    assertEqual(getTimeSlotsForBranch('Debut', 'mon_wed', 'Azamat Alemkhanovich'),
+        getTimeSlotsForBranch('Debut', 'tue_thu', 'Azamat Alemkhanovich'),
+        'Azamat mon_wed → same 10 hourly slots as tue_thu');
+    assertEqual(getTimeSlotsForBranch('Debut', 'mon_wed', 'Azamat Alemkhanovich').length, 10,
+        'Azamat mon_wed → 10 slots');
     assertEqual(getTimeSlotsForBranch('Debut', 'sat_sun', 'Azamat Alemkhanovich'),
         ['9:00-10:00', '10:00-11:00', '11:00-12:00', '12:00-13:00'],
         'Azamat sat_sun → 4 hourly slots 9:00-13:00');
@@ -272,6 +286,22 @@ console.log('\n=== migration file ==============================================
         'migration is idempotent (ON CONFLICT DO NOTHING)');
     assert(sql.includes("'18:00'::TIME, '19:00'::TIME"), 'tue_thu ends at 19:00');
     assert(sql.includes("'12:00'::TIME, '13:00'::TIME"), 'sat_sun ends at 13:00');
+}
+
+{
+    const migPath = path.join(ROOT, 'supabase', 'migrations', '109_seed_azamat_debut_mon_wed_slots.sql');
+    assert(fs.existsSync(migPath), 'supabase/migrations/109_seed_azamat_debut_mon_wed_slots.sql exists');
+    // Strip -- comments: the header mentions the other schedule types by name.
+    const sql = fs.readFileSync(migPath, 'utf8').replace(/--.*$/gm, '');
+    assert(sql.includes(AZAMAT_ID), 'migration 109 targets Azamat by full coach id');
+    assert(/ILIKE '%debut%'/i.test(sql), 'migration 109 targets the Debut branch');
+    assert((sql.match(/'mon_wed'/g) || []).length === 10, 'migration 109 seeds 10 mon_wed slots');
+    assert(!/'tue_thu'|'sat_sun'/.test(sql), 'migration 109 does not touch tue_thu / sat_sun');
+    assert(/ON CONFLICT \(branch_id, coach_id, schedule_type, slot_index, effective_from\) DO NOTHING/.test(sql),
+        'migration 109 is idempotent (ON CONFLICT DO NOTHING)');
+    assert(sql.includes("'09:00'::TIME, '10:00'::TIME") && sql.includes("'18:00'::TIME, '19:00'::TIME"),
+        'mon_wed runs 09:00-19:00');
+    assert(sql.includes("'Обед (НЕ НАЗНАЧАТЬ пробный урок)'"), 'mon_wed 13:00 slot carries the lunch label');
 }
 
 // ---------------------------------------------------------------------------
