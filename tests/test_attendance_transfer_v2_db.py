@@ -6,8 +6,10 @@ Spins up a throwaway Postgres cluster, creates a minimal stub of the tables the
 transfer touches (move_student_slot_manual / hide_student_versioned are stubs
 that log their calls plus the student's coach at call time), loads 111 and then
 112 twice (idempotent), and exercises transfer_student_v2, the v1 wrapper,
-undo_attendance_transfer and get_pending_mark_transfer. Finally runs
-112_attendance_transfer_v2_verify.sql and requires every check to be ok.
+undo_attendance_transfer and get_pending_mark_transfer. Then runs
+112_attendance_transfer_v2_verify.sql, applies 114 twice (display-only: marks
+never move) and checks every attendance row stays byte-identical, placement
+and undo still work, and 114_transfer_display_only_verify.sql is all ok.
 
 Run: python3 tests/test_attendance_transfer_v2_db.py   (needs psycopg2 + PG bins)
 Exits 0 with a SKIP line when Postgres binaries are not installed.
@@ -192,6 +194,133 @@ def undo(cur, tid):
 MW = [('2026-12-07', 'mon_wed', 'present', B1), ('2026-12-09', 'mon_wed', 'absent', B1)]
 
 
+def all_attendance(cur):
+    cur.execute('SELECT a::text FROM attendance a ORDER BY id')
+    return cur.fetchall()
+
+
+def run_114_tests(psycopg2, conn, cur):
+    # A 112 transfer that moved marks, made before 114 is applied.
+    conn.autocommit = False
+    as_user(cur, ADMIN)
+    reset(cur, MW)
+    old_tid = v2(cur)['transfer_id']
+    conn.commit()
+
+    conn.autocommit = True
+    for _ in range(2):
+        cur.execute(open(os.path.join(MIG, '114_transfer_display_only.sql')).read())
+    print('\nmigration 114 (twice) applied')
+    conn.autocommit = False
+    as_user(cur, ADMIN)
+
+    print('\n114: undo of a 112 transfer still restores the moved marks')
+    check(undo(cur, old_tid) == {'restored': 2, 'skipped': 0}, 'restored 2, skipped 0')
+    check(marks(cur) == [('2026-12-07', 'mon_wed', B1, 'present'), ('2026-12-09', 'mon_wed', B1, 'absent')]
+          and student(cur) == (A, B1), 'marks and placement back')
+
+    # Another student's marks on the same dates must never be touched either.
+    other = 'c0000000-0000-4000-8000-000000000002'
+
+    def seed_marks():
+        reset(cur, MW + [('2026-11-30', 'mon_wed', 'present', B1), ('2026-12-01', 'tue_thu', 'present', B2)])
+        cur.execute('INSERT INTO attendance (student_id, branch_id, attendance_date, schedule_type, status) '
+                    "VALUES (%s, %s, '2026-12-08', 'tue_thu', 'present')", (other, B2))
+
+    print('\n114: dry run')
+    seed_marks()
+    before = all_attendance(cur)
+    r = v2(cur, p_dry_run=True)
+    check(r['moved'] == [] and r['overflow'] == [] and r['moved_count'] == 0 and r['overflow_count'] == 0,
+          'nothing to move')
+    check(r['marks_stay'] == 2, "marks_stay = the month's 2 source marks")
+    check(r['from']['coach_name'] == 'Azamat A' and r['to']['branch_name'] == 'Gagarin Park', 'from / to kept')
+    check(all_attendance(cur) == before and calls(cur) == [], 'dry run writes nothing')
+
+    print('\n114: cross-branch + cross-coach + other days')
+    seed_marks()
+    before = all_attendance(cur)
+    r = v2(cur)
+    tid = r['transfer_id']
+    check(set(r) >= {'transfer_id', 'moved', 'overflow', 'moved_count', 'overflow_count', 'marks_stay', 'from', 'to'},
+          'same keys as 112 plus marks_stay')
+    check(r['moved'] == [] and r['moved_count'] == 0 and r['marks_stay'] == 2, 'moved = [], marks_stay = 2')
+    check(all_attendance(cur) == before, 'every attendance row byte-identical')
+    check(student(cur) == (V, B2), 'students.coach_id / branch_id updated')
+    check(calls(cur) == [('hide', B1, 'mon_wed', 0, DEC, A), ('move', B2, 'tue_thu', 1, DEC, V)],
+          'source hidden from the month (old coach), target added (new coach)')
+    cur.execute('SELECT from_branch_id::text, to_branch_id::text, from_coach_id::text, to_coach_id::text, mode, '
+                'moved_count, overflow_count FROM attendance_transfers WHERE id = %s', (tid,))
+    check(cur.fetchone() == (B1, B2, A, V, 'full', 0, 0), 'header logged for undo, counts 0')
+    cur.execute('SELECT count(*) FROM attendance_transfer_marks WHERE transfer_id = %s', (tid,))
+    check(cur.fetchone()[0] == 0, 'no mark log rows')
+
+    print('\n114: undo restores placement only')
+    check(undo(cur, tid) == {'restored': 0, 'skipped': 0}, 'restored 0, skipped 0')
+    check(student(cur) == (A, B1), 'coach and branch restored')
+    check(calls(cur)[2:] == [('hide', B2, 'tue_thu', 1, DEC, V), ('move', B1, 'mon_wed', 0, DEC, A)],
+          'target slot hidden, source chain re-added')
+    check(all_attendance(cur) == before, 'attendance still byte-identical after undo')
+
+    print('\n114: same branch, days change')
+    seed_marks()
+    before = all_attendance(cur)
+    r = v2(cur, p_to_branch_id=B1, p_to_coach_id=C, p_to_logical_slot_id=None, p_to_slot_index=2)
+    check(all_attendance(cur) == before and r['marks_stay'] == 2, 'attendance untouched, marks_stay = 2')
+    check(student(cur) == (C, B1), 'coach changed, branch kept')
+    check(calls(cur) == [('hide', B1, 'mon_wed', 0, DEC, A), ('move', B1, 'tue_thu', 2, DEC, C)],
+          'same slot writes as before')
+    check(undo(cur, r['transfer_id']) == {'restored': 0, 'skipped': 0} and student(cur) == (A, B1),
+          'undo restores the coach')
+
+    print('\n114: many marks — no overflow, hide still from this month')
+    weekdays = ['2026-12-%02d' % d for d in (1, 2, 3, 4, 7, 8, 9, 10, 11, 14)]
+    reset(cur, [(d, 'mon_fri', 'present', B1) for d in weekdays])
+    before = all_attendance(cur)
+    r = v2(cur, p_from_schedule='mon_fri', p_to_schedule='sat_sun')
+    check(r['overflow_count'] == 0 and r['marks_stay'] == 10, 'overflow 0, marks_stay = 10')
+    check(all_attendance(cur) == before, 'attendance untouched')
+    check(calls(cur)[0][:5] == ('hide', B1, 'mon_fri', 0, DEC), 'hide starts in the displayed month')
+
+    print('\n114: marks-only is a no-op')
+    seed_marks()
+    cur.execute('UPDATE students SET coach_id = %s, branch_id = %s WHERE id = %s', (V, B2, S))
+    before = all_attendance(cur)
+    r = v2(cur, p_marks_only=True, p_from_chains='[]')
+    check(r['ok'] is True and r['marks_only'] is True and r['moved'] == [] and r['marks_stay'] == 2,
+          '{ok, marks_only, moved: [], marks_stay: 2}')
+    check('transfer_id' not in r, 'no transfer id')
+    cur.execute('SELECT count(*) FROM attendance_transfers')
+    check(cur.fetchone()[0] == 0, 'no transfer logged')
+    check(all_attendance(cur) == before and calls(cur) == [] and student(cur) == (V, B2), 'nothing written')
+
+    print('\n114: v1 wrapper is placement-only too')
+    seed_marks()
+    before = all_attendance(cur)
+    cur.execute('SELECT transfer_student_schedule(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
+                (S, B1, 'mon_wed', json.dumps([{'index': 0, 'logical': L_A}]), 'tue_thu', 1, None, C, DEC, False, False))
+    r = cur.fetchone()[0]
+    check(r['moved_count'] == 0 and r['marks_stay'] == 2 and all_attendance(cur) == before, 'attendance untouched')
+    check(student(cur) == (A, B1) and calls(cur) == [('hide', B1, 'mon_wed', 0, DEC, A), ('move', B1, 'tue_thu', 1, DEC, A)],
+          'student row untouched, same slot writes')
+
+    print('\n114: get_pending_mark_transfer')
+    seed_marks()
+    cur.execute('INSERT INTO student_time_slot_assignments VALUES (%s, %s, %s, 0, %s, TRUE, NULL)', (S, B1, 'mon_wed', DEC))
+    cur.execute('SELECT get_pending_mark_transfer(%s, %s, %s, %s)', (S, B2, 'mon_wed', DEC))
+    check(cur.fetchone()[0] == [], 'empty even with hidden marks elsewhere')
+    as_user(cur, 'e0000000-0000-4000-8000-0000000000ff')
+    check(raises(conn, lambda c: c.execute('SELECT get_pending_mark_transfer(%s, %s, %s, %s)', (S, B2, 'mon_wed', DEC)),
+                 'permission denied'), 'still permission-checked')
+
+    conn.rollback()
+    conn.autocommit = True
+    print('\n114 verify script')
+    cur.execute(open(os.path.join(MIG, '114_transfer_display_only_verify.sql')).read())
+    bad = [r for r in cur.fetchall() if not r[1]]
+    check(not bad, f'114_transfer_display_only_verify.sql: all checks ok {bad or ""}')
+
+
 def run_tests(psycopg2, port):
     conn = psycopg2.connect(host='127.0.0.1', port=port, user='postgres', dbname='postgres')
     conn.autocommit = True
@@ -353,6 +482,8 @@ def run_tests(psycopg2, port):
     cur.execute(open(os.path.join(MIG, '112_attendance_transfer_v2_verify.sql')).read())
     bad = [r for r in cur.fetchall() if not r[1]]
     check(not bad, f'112_attendance_transfer_v2_verify.sql: all checks ok {bad or ""}')
+
+    run_114_tests(psycopg2, conn, cur)
     conn.close()
 
     print(f'\n{passed} passed, {failed} failed')
