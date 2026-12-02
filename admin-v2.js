@@ -10411,16 +10411,19 @@ function openTransferStudentModal(studentId, studentName, slotIndex) {
 
     document.getElementById('transferStudentName').textContent = studentName;
 
-    // Any coach of the branch (cross-coach within the branch is allowed);
-    // default to the student's own coach.
+    // Locked to the student's own coach: transfer_student_schedule (migration
+    // 111) does not reassign students.coach_id, so a cross-coach pick would hide
+    // the student from both tables. Cross-coach/branch moves come with v2.
     const branchCoaches = (window.coaches || []).filter(c => c.branchIds && c.branchIds.includes(branchObj.id));
-    const coachSelect = document.getElementById('transferCoachSelect');
-    coachSelect.innerHTML = branchCoaches
-        .map(c => `<option value="${c.id}">${c.firstName} ${c.lastName}</option>`)
-        .join('');
     const defaultCoachId = [student?.coachId, attendanceCurrentCoach]
         .find(id => branchCoaches.some(c => c.id === id));
+    const coachSelect = document.getElementById('transferCoachSelect');
+    coachSelect.innerHTML = branchCoaches
+        .filter(c => c.id === defaultCoachId)
+        .map(c => `<option value="${c.id}">${c.firstName} ${c.lastName}</option>`)
+        .join('');
     if (defaultCoachId) coachSelect.value = defaultCoachId;
+    coachSelect.disabled = true;
 
     document.getElementById('transferScheduleSelect').innerHTML = '';
     onTransferCoachChange();
