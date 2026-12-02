@@ -3133,9 +3133,6 @@ async function submitEditStudent(event) {
             studentData.photoUrl = newPhotoUrl;
         }
 
-        // Placement before the save — for the mark-transfer offer below.
-        const before = { branchId: student.branchId, coachId: student.coachId };
-
         // Update student in Supabase
         const result = await updateStudent(studentId, studentData);
 
@@ -3176,10 +3173,6 @@ async function submitEditStudent(event) {
                     viewCoach(currentCoach);
                 }
             }
-
-            // PRD_ATTENDANCE_TRANSFER_V2.md P3: offer to carry this month's marks.
-            await offerProfileMarkTransfer(studentId, `${studentData.firstName} ${studentData.lastName}`,
-                before, { branchId: studentData.branchId, coachId: studentData.coachId });
         } else {
             // Show error message
             showToast(result.error || t('admin.error.updateFailed'), 'error');
@@ -10124,7 +10117,6 @@ async function submitAddStudentToCalendar() {
         // upserts are forbidden by the no-auto-move guard; this explicit,
         // single-student user action is the sanctioned path. Migration 076/077:
         // carry the target slot's stable logical_slot_id + real physical index.
-        let addedSlot = null;
         if (window.supabaseClient?.rpc) {
             const targetSlotIndex = parseInt(selectedTimeSlotIndex);
             const targetLogicalId = getLogicalSlotIdForPosition(
@@ -10152,10 +10144,6 @@ async function submitAddStudentToCalendar() {
                 studentId, branchObj.id, selectedSchedule,
                 targetPhysicalIndex !== null ? targetPhysicalIndex : targetSlotIndex,
                 targetLogicalId);
-            addedSlot = {
-                index: targetPhysicalIndex !== null ? targetPhysicalIndex : targetSlotIndex,
-                logical: targetLogicalId
-            };
         }
 
         // Close modal
@@ -10184,11 +10172,6 @@ async function submitAddStudentToCalendar() {
         // Show success message
         const studentName = student ? `${student.firstName} ${student.lastName}` : 'Student';
         showToast(t('admin.attendance.studentAddedSuccess', { name: studentName }) || `${studentName} added to calendar`, 'success');
-
-        // PRD_ATTENDANCE_TRANSFER.md P3: catch a delete + re-add this month.
-        if (addedSlot) {
-            await offerPendingMarkTransfer(studentId, studentName, branchObj.id, selectedSchedule, addedSlot);
-        }
 
     } catch (error) {
         console.error('Error adding student to calendar:', error);
@@ -10412,13 +10395,14 @@ async function deleteStudentFromCalendar(studentId, studentName, slotIndex) {
 }
 
 // ========================================
-// TRANSFER STUDENT (PRD_ATTENDANCE_TRANSFER.md + PRD_ATTENDANCE_TRANSFER_V2.md)
+// TRANSFER STUDENT (PRD_ATTENDANCE_TRANSFER_V2.md + PRD_TRANSFER_DISPLAY_ONLY.md)
 // ========================================
-// Moves a student to another branch / coach / day-group / slot and carries the
-// month's marks over via transfer_student_v2 (migration 112). The SQL function
-// owns the mapping; the modal only renders its dry-run result. Selects cascade
-// Branch → Coach → Days → Time slot, each defaulting to the student's current
-// placement.
+// Moves a student to another branch / coach / day-group / slot via
+// transfer_student_v2 — placement only (migration 114). Saved marks never move:
+// they stay credited to the old table, and the new table shows the last month
+// of them read-only (attendance-carryover.js). The preview states how many stay.
+// Selects cascade Branch → Coach → Days → Time slot, each defaulting to the
+// student's current placement.
 
 let _transferCtx = null;
 let _transferPreviewSeq = 0;
@@ -10465,41 +10449,33 @@ function _transferMonthStart(year, monthIndex) {
 }
 
 // From the attendance row menu: source = the displayed branch / schedule / slot.
-// From the profile hook (prefill): source = the old placement's marks only —
-// { fromBranchId, fromSchedule, monthStart, branchId, coachId } where
-// branchId / coachId are the student's new placement already saved.
-function openTransferStudentModal(studentId, studentName, slotIndex, prefill = null) {
+function openTransferStudentModal(studentId, studentName, slotIndex) {
     const modal = document.getElementById('transferStudentModal');
-    const fromBranchObj = prefill
-        ? window.branches?.find(b => b.id === prefill.fromBranchId)
-        : window.branches?.find(b => b.name === attendanceCurrentBranch);
-    const fromSchedule = prefill ? prefill.fromSchedule : attendanceCurrentSchedule;
-    if (!modal || !fromBranchObj?.id || !fromSchedule ||
-        (!prefill && (typeof slotIndex !== 'number' || slotIndex < 0))) {
+    const fromBranchObj = window.branches?.find(b => b.name === attendanceCurrentBranch);
+    const fromSchedule = attendanceCurrentSchedule;
+    if (!modal || !fromBranchObj?.id || !fromSchedule || typeof slotIndex !== 'number' || slotIndex < 0) {
         showToast(t('admin.attendance.transfer.error'), 'error');
         return;
     }
 
     // Source chains: same resolution as deleteStudentFromCalendar — every chain
     // that contributes the student to this displayed slot, else the displayed
-    // position's chain. Marks-only transfers hide nothing.
-    let fromChains = [];
-    if (!prefill) {
-        const recordedChains = _assignmentChainsBySlot[`${studentId}:${slotIndex}`];
-        if (Array.isArray(recordedChains) && recordedChains.length > 0) {
-            fromChains = recordedChains.map(chain => ({
-                index: chain.physicalIndex !== null ? chain.physicalIndex : slotIndex,
-                logical: chain.logicalSlotId
-            }));
-        } else {
-            const physicalIndex = getSlotIndexForPosition(
-                attendanceCurrentBranch, attendanceCurrentSchedule, attendanceCurrentCoachName, slotIndex);
-            fromChains = [{
-                index: physicalIndex !== null ? physicalIndex : slotIndex,
-                logical: getLogicalSlotIdForPosition(
-                    attendanceCurrentBranch, attendanceCurrentSchedule, attendanceCurrentCoachName, slotIndex)
-            }];
-        }
+    // position's chain.
+    let fromChains;
+    const recordedChains = _assignmentChainsBySlot[`${studentId}:${slotIndex}`];
+    if (Array.isArray(recordedChains) && recordedChains.length > 0) {
+        fromChains = recordedChains.map(chain => ({
+            index: chain.physicalIndex !== null ? chain.physicalIndex : slotIndex,
+            logical: chain.logicalSlotId
+        }));
+    } else {
+        const physicalIndex = getSlotIndexForPosition(
+            attendanceCurrentBranch, attendanceCurrentSchedule, attendanceCurrentCoachName, slotIndex);
+        fromChains = [{
+            index: physicalIndex !== null ? physicalIndex : slotIndex,
+            logical: getLogicalSlotIdForPosition(
+                attendanceCurrentBranch, attendanceCurrentSchedule, attendanceCurrentCoachName, slotIndex)
+        }];
     }
 
     const student = window.students?.find(s => s.id === studentId);
@@ -10509,17 +10485,14 @@ function openTransferStudentModal(studentId, studentName, slotIndex, prefill = n
         fromBranchObj,
         fromSchedule,
         fromChains,
-        fromSlotIndex: prefill ? null : slotIndex,
+        fromSlotIndex: slotIndex,
         // The student's current placement — the defaults and the no-op check.
-        currentBranchId: prefill ? prefill.branchId : (student?.branchId || fromBranchObj.id),
-        currentCoachId: prefill ? prefill.coachId : (student?.coachId || null),
-        marksOnly: !!prefill,
-        monthStart: prefill ? prefill.monthStart : _transferMonthStart(attendanceCurrentYear, attendanceCurrentMonth)
+        currentBranchId: student?.branchId || fromBranchObj.id,
+        currentCoachId: student?.coachId || null,
+        monthStart: _transferMonthStart(attendanceCurrentYear, attendanceCurrentMonth)
     };
 
     document.getElementById('transferStudentName').textContent = studentName;
-    const marksOnlyNote = document.getElementById('transferMarksOnlyNote');
-    if (marksOnlyNote) marksOnlyNote.style.display = prefill ? '' : 'none';
 
     const branches = getTransferBranches();
     const branchSelect = document.getElementById('transferBranchSelect');
@@ -10615,21 +10588,17 @@ function _transferSamePlacement() {
         document.getElementById('transferScheduleSelect').value === ctx.fromSchedule;
 }
 
-// Nothing would change (transfer_student_v2 rejects it): same branch + days for
-// a marks-only move, else also the same coach and slot.
+// Nothing would change (transfer_student_v2 rejects it): same branch, coach,
+// days and slot.
 function isTransferNoop() {
     const ctx = _transferCtx;
     if (!ctx) return false;
-    const schedule = document.getElementById('transferScheduleSelect').value;
-    if (ctx.marksOnly) {
-        return _transferSelectedBranch()?.id === ctx.fromBranchObj.id && schedule === ctx.fromSchedule;
-    }
     return _transferSamePlacement() &&
         document.getElementById('transferTimeSlotSelect').value === String(ctx.fromSlotIndex);
 }
 
 // RPC params for the current modal selection. The slot is optional for a dry
-// run (the mapping only depends on branches, schedules and month).
+// run (the preview only counts the source marks).
 function buildTransferRpcParams(dryRun) {
     const ctx = _transferCtx;
     const branch = _transferSelectedBranch();
@@ -10650,8 +10619,7 @@ function buildTransferRpcParams(dryRun) {
         p_to_slot_index: hasSlot ? (physicalIndex !== null ? physicalIndex : position) : null,
         p_to_logical_slot_id: hasSlot ? getLogicalSlotIdForPosition(branch.name, schedule, coachName, position) : null,
         p_month: ctx.monthStart,
-        p_dry_run: dryRun,
-        p_marks_only: ctx.marksOnly
+        p_dry_run: dryRun
     };
 }
 
@@ -10678,22 +10646,7 @@ async function refreshTransferPreview() {
         preview.textContent = t('admin.attendance.transfer.error');
         return;
     }
-    preview.innerHTML = renderTransferPreview(data, _transferCtx.fromSchedule);
-}
-
-const TRANSFER_STATUS_ICONS = {
-    present: { icon: '✓', color: '#16a34a', key: 'admin.attendance.present' },
-    excused: { icon: '✓', color: '#2563eb', key: 'admin.attendance.excused' },
-    absent: { icon: '✗', color: '#dc2626', key: 'admin.attendance.absent' },
-    no_homework: { icon: '✓', color: '#d97706', key: 'admin.attendance.noHomework' }
-};
-
-// "Mon 7" for an ISO date, in the active language.
-function formatTransferDay(isoDate) {
-    const [y, m, d] = String(isoDate).split('-').map(Number);
-    const names = t('admin.attendance.transfer.weekdaysShort');
-    const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-    return `${Array.isArray(names) ? names[weekday] : ''} ${d}`.trim();
+    preview.innerHTML = renderTransferPreview(data);
 }
 
 // "Debut · Azamat → Gagarin Park · Vasily, Пн-Ср → Вт-Чт" from the from/to of a
@@ -10711,30 +10664,15 @@ function formatTransferHeader(result) {
         `${t(scheduleTypeI18nKey(from.schedule))} → ${t(scheduleTypeI18nKey(to.schedule))}`;
 }
 
-// Preview HTML from a transfer_student_v2 dry-run result.
-function renderTransferPreview(result, fromSchedule) {
-    const moved = result?.moved || [];
-    const overflow = result?.overflow || [];
+// Preview HTML from a transfer_student_v2 dry-run result: the placement change
+// and how many of the month's marks stay with the old coach.
+function renderTransferPreview(result) {
     const header = formatTransferHeader(result);
-    let html = header ? `<div style="font-weight: 600; margin-bottom: 0.5rem;">${escapeHtml(header)}</div>` : '';
-    if (moved.length === 0 && overflow.length === 0) {
-        return html + `<div style="color: #64748b;">${t('admin.attendance.transfer.noMarks')}</div>`;
-    }
-    const statusIcon = (status) => {
-        const s = TRANSFER_STATUS_ICONS[status];
-        return s ? `<span title="${t(s.key)}" style="color: ${s.color}; font-weight: 700;">${s.icon}</span>` : '';
-    };
-    html += `<div style="font-weight: 600; margin-bottom: 0.25rem;">${t('admin.attendance.transfer.marksToMove', { count: moved.length })}</div>`;
-    html += moved.map(m =>
-        `<div>${statusIcon(m.status)} ${formatTransferDay(m.from_date)} → ${formatTransferDay(m.to_date)}</div>`
-    ).join('');
-    if (overflow.length > 0) {
-        html += `<div style="margin-top: 0.5rem; color: #b45309;">⚠ ${t('admin.attendance.transfer.overflow', {
-            count: overflow.length,
-            schedule: t(scheduleTypeI18nKey(fromSchedule))
-        })}</div>`;
-    }
-    return html;
+    const count = result?.marks_stay || 0;
+    const html = header ? `<div style="font-weight: 600; margin-bottom: 0.5rem;">${escapeHtml(header)}</div>` : '';
+    return html + `<div style="color: #64748b;">${count > 0
+        ? t('admin.attendance.transfer.marksStay', { count })
+        : t('admin.attendance.transfer.noMarks')}</div>`;
 }
 
 // Mirror a coach/branch change into the loaded students list.
@@ -10777,11 +10715,11 @@ async function submitTransferStudent() {
         showToast(t('admin.attendance.selectScheduleError') || 'Please select a schedule', 'error');
         return;
     }
-    if (!coach && ctx.currentCoachId && !ctx.marksOnly) {
+    if (!coach && ctx.currentCoachId) {
         showToast(t('admin.attendance.selectCoachError') || 'Please select a coach', 'error');
         return;
     }
-    if (slotValue === '' && !ctx.marksOnly) {
+    if (slotValue === '') {
         showToast(t('admin.attendance.selectTimeSlotError') || 'Please select a time slot', 'error');
         return;
     }
@@ -10791,32 +10729,30 @@ async function submitTransferStudent() {
     }
 
     // Capacity check — copied from submitAddStudentToCalendar, for the target
-    // branch. Marks-only moves add the student nowhere.
-    if (!ctx.marksOnly) {
-        const timeSlotIndex = parseInt(slotValue);
-        const studentsInSlot = (window.students || []).filter(s => {
-            const assignments = s.timeSlotAssignments || {};
-            const slotsForSchedule = assignments[schedule];
-            const inThisSlot = Array.isArray(slotsForSchedule)
-                ? slotsForSchedule.includes(timeSlotIndex)
-                : slotsForSchedule instanceof Set
-                    ? slotsForSchedule.has(timeSlotIndex)
-                    : slotsForSchedule === timeSlotIndex;
-            return s.branchId === branch.id &&
-                   s.status === 'active' &&
-                   inThisSlot &&
-                   s.id !== ctx.studentId;
-        });
-        const coachName = _transferCoachName(coach);
-        const branchName = (branch.name || '').toLowerCase();
-        const branchIsDebut = branchName.includes('debut') || branchName.includes('дебют');
-        const maxCapacity = isVasilyCoach(coachName)
-            ? VASILY_MAX_TIME_SLOT_CAPACITY
-            : (branchIsDebut ? DEBUT_MAX_TIME_SLOT_CAPACITY : MAX_TIME_SLOT_CAPACITY);
-        if (studentsInSlot.length >= maxCapacity) {
-            showToast(t('admin.attendance.slotFull', { max: maxCapacity }), 'error');
-            return;
-        }
+    // branch.
+    const timeSlotIndex = parseInt(slotValue);
+    const studentsInSlot = (window.students || []).filter(s => {
+        const assignments = s.timeSlotAssignments || {};
+        const slotsForSchedule = assignments[schedule];
+        const inThisSlot = Array.isArray(slotsForSchedule)
+            ? slotsForSchedule.includes(timeSlotIndex)
+            : slotsForSchedule instanceof Set
+                ? slotsForSchedule.has(timeSlotIndex)
+                : slotsForSchedule === timeSlotIndex;
+        return s.branchId === branch.id &&
+               s.status === 'active' &&
+               inThisSlot &&
+               s.id !== ctx.studentId;
+    });
+    const coachName = _transferCoachName(coach);
+    const branchName = (branch.name || '').toLowerCase();
+    const branchIsDebut = branchName.includes('debut') || branchName.includes('дебют');
+    const maxCapacity = isVasilyCoach(coachName)
+        ? VASILY_MAX_TIME_SLOT_CAPACITY
+        : (branchIsDebut ? DEBUT_MAX_TIME_SLOT_CAPACITY : MAX_TIME_SLOT_CAPACITY);
+    if (studentsInSlot.length >= maxCapacity) {
+        showToast(t('admin.attendance.slotFull', { max: maxCapacity }), 'error');
+        return;
     }
 
     const confirmBtn = document.getElementById('transferConfirmBtn');
@@ -10831,15 +10767,14 @@ async function submitTransferStudent() {
         closeTransferStudentModal();
 
         const toCoachId = coach?.id || null;
-        const placementChanged = !ctx.marksOnly &&
-            (branch.id !== ctx.fromBranchObj.id || toCoachId !== ctx.currentCoachId);
+        const placementChanged = branch.id !== ctx.fromBranchObj.id || toCoachId !== ctx.currentCoachId;
         if (placementChanged) applyTransferPlacement(ctx.studentId, branch, toCoachId);
         const previousBranch = (window.branches || []).find(b => b.id === ctx.currentBranchId) || ctx.fromBranchObj;
         showTransferUndoToast(data, ctx.studentName, {
             onUndone: placementChanged
                 ? () => applyTransferPlacement(ctx.studentId, previousBranch, ctx.currentCoachId)
                 : null,
-            openTarget: (placementChanged || ctx.marksOnly)
+            openTarget: placementChanged
                 ? () => openTransferTargetTable(branch.name, toCoachId, schedule)
                 : null
         });
@@ -10863,7 +10798,7 @@ function showTransferUndoToast(result, studentName, { onUndone = null, openTarge
     `;
     const buttonCss = 'background: white; color: #047857; border: none; border-radius: 0.5rem; padding: 0.375rem 0.75rem; font-weight: 700; cursor: pointer; white-space: nowrap;';
     const text = document.createElement('span');
-    text.textContent = t('admin.attendance.transfer.success', { name: studentName, count: result?.moved_count || 0 });
+    text.textContent = t('admin.attendance.transfer.success', { name: studentName });
     const undoBtn = document.createElement('button');
     undoBtn.type = 'button';
     undoBtn.textContent = t('admin.attendance.transfer.undo');
@@ -10902,106 +10837,6 @@ function showTransferUndoToast(result, studentName, { onUndone = null, openTarge
         showToast(t('admin.attendance.transfer.undone', { restored: data?.restored || 0, skipped: data?.skipped || 0 }), 'success');
         await loadAttendanceData();
     };
-}
-
-// P3: after a successful add, a delete + re-add within the displayed month
-// leaves the old placement's marks behind — in this branch or, after a branch
-// change, in another one. Offer to carry them over (marks only — the add
-// already placed the student). Never undoes the add.
-async function offerPendingMarkTransfer(studentId, studentName, branchId, toSchedule, toSlot) {
-    if (!window.supabaseClient?.rpc) return;
-    const monthStart = _transferMonthStart(attendanceCurrentYear, attendanceCurrentMonth);
-    const coachId = window.students?.find(s => s.id === studentId)?.coachId || null;
-    try {
-        const { data: pending, error } = await window.supabaseClient.rpc('get_pending_mark_transfer', {
-            p_student_id: studentId,
-            p_branch_id: branchId,
-            p_to_schedule: toSchedule,
-            p_month: monthStart
-        });
-        if (error) {
-            // PGRST202: migration 111 not applied yet — nothing to offer.
-            if (error.code === 'PGRST202') return;
-            throw error;
-        }
-        let moved = false;
-        for (const p of pending || []) {
-            const fromBranchId = p.branch_id || branchId;
-            const scheduleLabel = t(scheduleTypeI18nKey(p.schedule));
-            const message = t('admin.attendance.transfer.pendingConfirm', {
-                name: studentName,
-                count: p.mark_count,
-                schedule: fromBranchId === branchId
-                    ? scheduleLabel
-                    : `${i18n.translateBranchName(p.branch_name || '')} · ${scheduleLabel}`
-            });
-            if (!confirm(message)) continue;
-            const { data, error: transferError } = await window.supabaseClient.rpc('transfer_student_v2', {
-                p_student_id: studentId,
-                p_from_branch_id: fromBranchId,
-                p_from_schedule: p.schedule,
-                p_from_chains: [],
-                p_to_branch_id: branchId,
-                p_to_coach_id: coachId,
-                p_to_schedule: toSchedule,
-                p_to_slot_index: toSlot.index,
-                p_to_logical_slot_id: toSlot.logical,
-                p_month: monthStart,
-                p_dry_run: false,
-                p_marks_only: true
-            });
-            if (transferError) throw transferError;
-            showTransferUndoToast(data, studentName);
-            moved = true;
-        }
-        if (moved) await loadAttendanceData();
-    } catch (e) {
-        console.error('Carrying marks over after add failed:', e);
-        showToast(t('admin.attendance.transfer.error'), 'error');
-    }
-}
-
-// First day of the current month in Asia/Almaty (UTC+5, no DST).
-function almatyMonthStart(now = new Date()) {
-    const almaty = new Date(now.getTime() + 5 * 60 * 60 * 1000);
-    return _transferMonthStart(almaty.getUTCFullYear(), almaty.getUTCMonth());
-}
-
-// PRD_ATTENDANCE_TRANSFER_V2.md P3: a coach / branch change saved from the
-// profile leaves this month's marks in the old placement. Offer to move them;
-// "yes" opens the Transfer modal pre-filled on the marks-only path (the save
-// already reassigned the student). Declining keeps today's behaviour.
-async function offerProfileMarkTransfer(studentId, studentName, before, after) {
-    if (!window.supabaseClient?.from || !before.branchId) return;
-    if (before.branchId === after.branchId && before.coachId === after.coachId) return;
-    const monthStart = almatyMonthStart();
-    const [y, m] = monthStart.split('-').map(Number);
-    const nextMonthStart = _transferMonthStart(m === 12 ? y + 1 : y, m % 12);
-    try {
-        const { data, error } = await window.supabaseClient
-            .from('attendance')
-            .select('schedule_type')
-            .eq('student_id', studentId)
-            .eq('branch_id', before.branchId)
-            .gte('attendance_date', monthStart)
-            .lt('attendance_date', nextMonthStart);
-        if (error) throw error;
-        // The day-group holding most of the marks is the old placement.
-        const counts = {};
-        for (const row of data || []) counts[row.schedule_type] = (counts[row.schedule_type] || 0) + 1;
-        const [fromSchedule, count] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [];
-        if (!count) return;
-        if (!confirm(t('admin.attendance.transfer.profileConfirm', { name: studentName, count }))) return;
-        openTransferStudentModal(studentId, studentName, null, {
-            fromBranchId: before.branchId,
-            fromSchedule,
-            monthStart,
-            branchId: after.branchId,
-            coachId: after.coachId
-        });
-    } catch (e) {
-        console.error('Checking marks after the profile save failed:', e);
-    }
 }
 
 // Update attendance rate for a specific student row

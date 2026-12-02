@@ -285,6 +285,8 @@ function extractFn(src, name) {
 
     console.log('\n=== Script tags, versions, i18n ===');
     {
+        const scriptVersion = (html, file) =>
+            Number((html.match(new RegExp(`${file.replace('.', '\\.')}\\?v=(\\d+)`)) || [])[1] || 0);
         const pages = fs.readdirSync(ROOT).filter(f => f.endsWith('.html') && /<script[^>]+src="supabase-data\.js/.test(read(f)));
         assert(pages.length >= 6, `pages loading supabase-data.js found (${pages.join(', ')})`);
         for (const page of pages) {
@@ -294,10 +296,10 @@ function extractFn(src, name) {
             assert(/supabase-data\.js\?v=1797100003/.test(html), `${page}: supabase-data.js version bumped`);
         }
         for (const page of ['admin-v2.html', 'legacy-admin.html']) {
-            assert(/admin-v2\.js\?v=1797100000/.test(read(page)), `${page}: admin-v2.js version bumped`);
+            assert(scriptVersion(read(page), 'admin-v2.js') >= 1797100000, `${page}: admin-v2.js version bumped`);
         }
         for (const page of fs.readdirSync(ROOT).filter(f => f.endsWith('.html') && /i18n\.js\?v=/.test(read(f)))) {
-            assert(/i18n\.js\?v=1797100001/.test(read(page)), `${page}: i18n.js version bumped`);
+            assert(scriptVersion(read(page), 'i18n.js') >= 1797100001, `${page}: i18n.js version bumped`);
         }
 
         const i18n = read('i18n.js');

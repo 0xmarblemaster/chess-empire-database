@@ -1,11 +1,12 @@
 /**
- * PRD_ATTENDANCE_TRANSFER_V2.md P2 + P3 — Transfer modal across coaches and
- * branches, and the profile-edit hook (DOM-light).
+ * PRD_ATTENDANCE_TRANSFER_V2.md P2 + PRD_TRANSFER_DISPLAY_ONLY.md — Transfer
+ * modal across coaches and branches; no mark-move offers (DOM-light).
  * Run: node tests/test-attendance-transfer-v2-ui.js
  *
  * Runs the real transfer section of admin-v2.js in a vm against fake <select>s:
  * Branch → Coach → Days → Time slot cascade, defaults, no-op guard, preview
- * header, RPC args, students refresh + undo, the profile hook, i18n keys.
+ * header + marks-stay line, RPC args, students refresh + undo, profile save
+ * without a mark-move prompt, i18n keys.
  */
 
 'use strict';
@@ -76,38 +77,29 @@ const CO = {
     vasily: { id: 'co-vasily', firstName: 'Vasily', lastName: 'V', branchIds: ['br-gagarin'] }
 };
 
-function setup({ lang = 'ru', rpcResult = null, attendanceRows = [], confirmAnswer = true } = {}) {
+function setup({ lang = 'ru', rpcResult = null } = {}) {
     const els = {};
     for (const id of ['transferBranchSelect', 'transferCoachSelect', 'transferScheduleSelect', 'transferTimeSlotSelect']) {
         els[id] = new FakeSelect();
     }
-    for (const id of ['transferStudentModal', 'transferStudentName', 'transferPreview', 'transferConfirmBtn', 'transferMarksOnlyNote']) {
+    for (const id of ['transferStudentModal', 'transferStudentName', 'transferPreview', 'transferConfirmBtn']) {
         els[id] = makeEl();
     }
     const rpcCalls = [];
-    const fromCalls = [];
     const toasts = [];
-    const confirms = [];
     const student = { id: 'st-1', firstName: 'Aru', lastName: 'B', branchId: BR.debut.id, branch: 'Debut',
         coachId: CO.azamat.id, coach: 'Azamat Alemkhanovich', status: 'active', timeSlotAssignments: {} };
     const t = (key, params) => {
         let v = translations[lang][key];
         if (v === undefined) v = translations.en[key];
         if (v === undefined) return key;
-        if (typeof v === 'string' && params) for (const [k, val] of Object.entries(params)) v = v.split(`{${k}}`).join(val);
+        if (typeof v === 'string' && params) for (const [k, val] of Object.entries(params)) v = v.split(`{{${k}}}`).join(val);
         return v;
-    };
-    const queryBuilder = {
-        select(cols) { fromCalls.push(['select', cols]); return this; },
-        eq(c, v) { fromCalls.push(['eq', c, v]); return this; },
-        gte(c, v) { fromCalls.push(['gte', c, v]); return this; },
-        lt(c, v) { fromCalls.push(['lt', c, v]); return Promise.resolve({ data: attendanceRows, error: null }); }
     };
     const ctx = {
         console,
         t,
         i18n: { translateBranchName: (n) => n },
-        confirm: (msg) => { confirms.push(msg); return confirmAnswer; },
         showToast: (msg, type) => toasts.push({ msg, type }),
         loadAttendanceData: async () => {},
         lucide: undefined,
@@ -118,8 +110,7 @@ function setup({ lang = 'ru', rpcResult = null, attendanceRows = [], confirmAnsw
             students: [student],
             attendanceTransfer: { TRANSFER_SCHEDULE_WEEKDAYS },
             supabaseClient: {
-                rpc: async (name, params) => { rpcCalls.push({ name, params }); return { data: rpcResult, error: null }; },
-                from: (table) => { fromCalls.push(['from', table]); return queryBuilder; }
+                rpc: async (name, params) => { rpcCalls.push({ name, params }); return { data: rpcResult, error: null }; }
             }
         },
         getTimeSlotsForBranch: (branch, schedule) => ['16:00', '17:30'],
@@ -139,13 +130,13 @@ function setup({ lang = 'ru', rpcResult = null, attendanceRows = [], confirmAnsw
     `;
     const helpers = ['escapeHtml', 'scheduleTypeI18nKey', 'getHalykScheduleTypesForCoach',
         'getDebutScheduleTypesForCoach', 'scheduleOptionsHtml'].map(fnSource).join('\n');
-    const start = ADMIN.indexOf('// TRANSFER STUDENT (PRD_ATTENDANCE_TRANSFER.md');
+    const start = ADMIN.indexOf('// TRANSFER STUDENT (');
     const end = ADMIN.indexOf('// Update attendance rate for a specific student row');
     vm.runInContext(`${prelude}\n${helpers}\n${ADMIN.slice(start, end)}\n;this.__ctx = () => _transferCtx;`, ctx);
     // Record the toast instead of building DOM.
     const undoToasts = [];
     ctx.showTransferUndoToast = (data, name, opts) => undoToasts.push({ data, name, opts });
-    return { ctx, els, rpcCalls, fromCalls, toasts, confirms, undoToasts, student };
+    return { ctx, els, rpcCalls, toasts, undoToasts, student };
 }
 
 const flush = () => new Promise(r => setImmediate(r));
@@ -158,7 +149,7 @@ const flush = () => new Promise(r => setImmediate(r));
         assert(order.every(i => i > 0) && order.every((v, i) => i === 0 || v > order[i - 1]), 'selects in cascade order');
         assert(/id="transferBranchSelect"[^>]*onchange="onTransferBranchChange\(\)"/.test(HTML), 'branch change repopulates coaches');
         assert(/id="transferTimeSlotSelect"[^>]*onchange="refreshTransferPreview\(\)"/.test(HTML), 'slot change refreshes the preview');
-        assert(/id="transferMarksOnlyNote"[^>]*data-i18n="admin\.attendance\.transfer\.marksOnlyNote"/.test(HTML), 'marks-only note');
+        assert(!/transferMarksOnlyNote|marksOnlyNote/.test(HTML + ADMIN), 'marks-only note removed');
         assert(!/coachSelect\.disabled = true/.test(ADMIN), 'P0 coach lock removed');
     }
 
@@ -195,31 +186,32 @@ const flush = () => new Promise(r => setImmediate(r));
         const expected = {
             p_student_id: 'st-1', p_from_branch_id: 'br-debut', p_from_schedule: 'mon_wed',
             p_to_branch_id: 'br-gagarin', p_to_coach_id: 'co-vasily', p_to_schedule: 'mon_wed',
-            p_to_slot_index: null, p_to_logical_slot_id: null, p_month: '2026-12-01', p_dry_run: true, p_marks_only: false
+            p_to_slot_index: null, p_to_logical_slot_id: null, p_month: '2026-12-01', p_dry_run: true
         };
         assert(Object.entries(expected).every(([k, v]) => p.params[k] === v), 'dry-run args: from/to branch, coach, schedule, month');
+        assert(!('p_marks_only' in p.params), 'p_marks_only not sent (defaults to FALSE, a no-op since 114)');
         assert(JSON.stringify(p.params.p_from_chains) === JSON.stringify([{ index: 0, logical: 'lsid-Debut-mon_wed-0' }]),
             'source chain from the displayed slot');
     }
 
-    console.log('\nPreview header');
+    console.log('\nPreview header + marks stay');
     {
         const result = {
             from: { branch_id: 'br-debut', branch_name: 'Debut', coach_id: 'co-azamat', coach_name: 'Azamat Alemkhanovich', schedule: 'mon_wed' },
             to: { branch_id: 'br-gagarin', branch_name: 'Gagarin Park', coach_id: 'co-vasily', coach_name: 'Vasily V', schedule: 'tue_thu' },
-            moved: [{ attendance_id: 'a', status: 'present', from_date: '2026-12-07', to_date: '2026-12-01' }],
-            overflow: [{ attendance_id: 'b', status: 'absent', from_date: '2026-12-30' }],
-            moved_count: 1, overflow_count: 1
+            moved: [], overflow: [], moved_count: 0, overflow_count: 0, marks_stay: 2
         };
         const { ctx } = setup();
         assert(ctx.formatTransferHeader(result) === 'Debut · Azamat → Gagarin Park · Vasily, Пн-Ср → Вт-Чт',
             'PRD header: "Debut · Azamat → Gagarin Park · Vasily, Пн-Ср → Вт-Чт"');
-        const html = ctx.renderTransferPreview(result, 'mon_wed');
+        const html = ctx.renderTransferPreview(result);
         const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-        assert(text.includes('Gagarin Park · Vasily') && text.includes('Пн 7 → Вт 1') && text.includes('Не поместилось отметок: 1'),
-            'header + per-mark list + overflow warning');
+        assert(text.includes('Gagarin Park · Vasily') &&
+            text.includes('Отметки (2) останутся у прежнего тренера и будут видны в новой таблице только для просмотра.'),
+            'header + one marks-stay line');
+        assert(!/Пн 7|поместилось|переносу/.test(text), 'no per-mark move list or overflow warning');
         const evil = { ...result, to: { ...result.to, branch_name: '<img onerror=x>' } };
-        assert(!ctx.renderTransferPreview(evil, 'mon_wed').includes('<img'), 'header is HTML-escaped');
+        assert(!ctx.renderTransferPreview(evil).includes('<img'), 'header is HTML-escaped');
         assert(ctx.formatTransferHeader({ moved: [] }) === '', 'no header without from/to');
     }
 
@@ -261,8 +253,8 @@ const flush = () => new Promise(r => setImmediate(r));
         await ctx.submitTransferStudent();
         assert(!rpcCalls.some(c => c.params.p_dry_run === false), 'full transfer requires a slot');
         const submit = fnSource('submitTransferStudent');
-        assert(/if \(!ctx\.marksOnly\) \{[\s\S]*studentsInSlot\.length >= maxCapacity/.test(submit) &&
-            /s\.branchId === branch\.id/.test(submit), 'capacity check against the target branch');
+        assert(/studentsInSlot\.length >= maxCapacity/.test(submit) && !/marksOnly/.test(submit) &&
+            /s\.branchId === branch\.id/.test(submit), 'capacity check against the target branch, always');
     }
 
     console.log('\nUndo error: placement changed since');
@@ -272,66 +264,24 @@ const flush = () => new Promise(r => setImmediate(r));
         assert(/t\('admin\.attendance\.transfer\.openTarget'\)/.test(toast), 'Open table button');
     }
 
-    console.log('\nP3 — profile hook');
-    {
-        const rows = [{ schedule_type: 'mon_wed' }, { schedule_type: 'mon_wed' }, { schedule_type: 'mon_wed' }, { schedule_type: 'tue_thu' }];
-        const { ctx, els, rpcCalls, fromCalls, confirms } = setup({ attendanceRows: rows, rpcResult: { moved: [], overflow: [] } });
-        // Profile already saved: the student is now Vasily @ Gagarin Park.
-        ctx.window.students[0].coachId = 'co-vasily';
-        ctx.window.students[0].branchId = 'br-gagarin';
-        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
-            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-gagarin', coachId: 'co-vasily' });
-        await flush();
-        assert(fromCalls.some(c => c[0] === 'from' && c[1] === 'attendance') &&
-            fromCalls.some(c => c[0] === 'eq' && c[1] === 'branch_id' && c[2] === 'br-debut') &&
-            fromCalls.some(c => c[0] === 'gte' && c[1] === 'attendance_date' && /^\d{4}-\d{2}-01$/.test(c[2])),
-            'counts this month\'s marks in the old branch');
-        assert(confirms.length === 1 && confirms[0].includes('Перенести 3 отметок'), '"Перенести N отметок?" with the largest group');
-        const c = ctx.__ctx();
-        assert(c && c.marksOnly && c.fromBranchObj.id === 'br-debut' && c.fromSchedule === 'mon_wed' &&
-            c.fromChains.length === 0, 'modal opens on the marks-only path from the old placement');
-        assert(els.transferBranchSelect.value === 'br-gagarin' && els.transferCoachSelect.value === 'co-vasily',
-            'pre-filled with the new branch and coach');
-        assert(els.transferMarksOnlyNote.style.display === '', 'marks-only note visible');
-        const p = rpcCalls[rpcCalls.length - 1];
-        assert(p && p.name === 'transfer_student_v2' && p.params.p_marks_only === true && p.params.p_from_branch_id === 'br-debut' &&
-            p.params.p_to_branch_id === 'br-gagarin', 'preview is a marks-only v2 dry run');
-    }
-    {
-        const { ctx, fromCalls, confirms } = setup({ attendanceRows: [{ schedule_type: 'mon_wed' }], confirmAnswer: false });
-        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
-            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-debut', coachId: 'co-azamat' });
-        assert(fromCalls.length === 0 && confirms.length === 0, 'no coach/branch change → nothing asked');
-        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
-            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-debut', coachId: 'co-chingis' });
-        assert(confirms.length === 1 && ctx.__ctx() === null, 'declining keeps today\'s behaviour (no modal)');
-    }
-    {
-        const { ctx, confirms } = setup({ attendanceRows: [] });
-        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
-            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-gagarin', coachId: 'co-vasily' });
-        assert(confirms.length === 0, 'no marks this month → nothing asked');
-        assert(ctx.almatyMonthStart(new Date('2026-11-30T19:30:00Z')) === '2026-12-01', 'month is the Almaty month (UTC+5)');
-    }
+    console.log('\nProfile save: no mark-move prompt');
     {
         const save = fnSource('submitEditStudent');
-        const updateIdx = save.indexOf('await updateStudent(studentId, studentData)');
-        const beforeIdx = save.indexOf('const before = { branchId: student.branchId, coachId: student.coachId }');
-        const hookIdx = save.indexOf('await offerProfileMarkTransfer(');
-        assert(beforeIdx !== -1 && beforeIdx < updateIdx, 'old placement captured before the save');
-        assert(hookIdx > updateIdx && hookIdx > save.indexOf('if (result.success)') &&
-            hookIdx < save.indexOf('showToast(result.error'), 'hook runs after a successful save only');
+        assert(save.includes('await updateStudent(studentId, studentData)'), 'profile save still updates the student');
+        assert(!/offerProfileMarkTransfer|confirm\(/.test(save), 'no "move marks?" prompt after the save');
+        assert(!/offerProfileMarkTransfer|almatyMonthStart|marksOnly/.test(ADMIN), 'profile-hook / marks-only code removed');
+        const { ctx } = setup();
+        assert(ctx.openTransferStudentModal.length === 3, 'modal opens only from the row menu (no prefill)');
     }
 
-    console.log('\nDelete + re-add hook uses v2 across branches');
+    console.log('\nDelete + re-add: no mark-move offer');
     {
-        const offer = fnSource('offerPendingMarkTransfer');
-        assert(/rpc\('transfer_student_v2'/.test(offer) && /p_from_branch_id: fromBranchId/.test(offer) &&
-            /p\.branch_id \|\| branchId/.test(offer), 'marks-only v2 from the pending branch');
+        assert(!/offerPendingMarkTransfer|get_pending_mark_transfer/.test(ADMIN), 'pending offer removed');
+        assert(!/p_marks_only/.test(ADMIN), 'no marks-only call anywhere');
     }
 
     console.log('\ni18n ru / kk / en');
-    const KEYS = ['targetBranch', 'nothingToChange', 'openTarget', 'undoPlacementChanged', 'marksOnlyNote', 'profileConfirm']
+    const KEYS = ['targetBranch', 'nothingToChange', 'openTarget', 'undoPlacementChanged', 'marksStay']
         .map(k => `admin.attendance.transfer.${k}`);
     for (const key of KEYS) {
         assert(['en', 'ru', 'kk'].every(l => typeof translations[l][key] === 'string' && translations[l][key]), `${key} in en/ru/kk`);
@@ -341,7 +291,11 @@ const flush = () => new Promise(r => setImmediate(r));
         assert(['ru', 'kk'].every(l => translations[l][key] !== translations.en[key]), `${key} translated`);
     }
     assert(translations.ru['admin.attendance.transfer.targetSchedule'] === 'Дни', 'ru "Days" label');
-    assert(/Перенести \{count\} отметок\?/.test(translations.ru['admin.attendance.transfer.profileConfirm']), 'ru "Перенести N отметок?"');
+    assert(translations.ru['admin.attendance.transfer.marksStay'] ===
+        'Отметки ({{count}}) останутся у прежнего тренера и будут видны в новой таблице только для просмотра.', 'ru marksStay = PRD text');
+    for (const k of ['marksOnlyNote', 'profileConfirm']) {
+        assert(['en', 'ru', 'kk'].every(l => translations[l][`admin.attendance.transfer.${k}`] === undefined), `${k} removed`);
+    }
 
     console.log(`\n${passed} passed, ${failed} failed`);
     process.exit(failed ? 1 : 0);

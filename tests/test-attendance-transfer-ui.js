@@ -3,9 +3,9 @@
  * DOM-light).
  * Run: node tests/test-attendance-transfer-ui.js
  *
- * Menu item wired, modal markup + script tag, RPC names, undo button, P3 hook
- * after the add, i18n keys in ru/kk/en, preview rendering, and
- * upsertAttendance passing time_slot_id.
+ * Menu item wired, modal markup + script tag, RPC names, undo button, no
+ * mark-move offer after the add (PRD_TRANSFER_DISPLAY_ONLY.md), i18n keys in
+ * ru/kk/en, preview rendering, and upsertAttendance passing time_slot_id.
  */
 
 'use strict';
@@ -87,9 +87,10 @@ console.log('\nModal behaviour');
 
     const params = fnSource('buildTransferRpcParams');
     for (const p of ['p_student_id', 'p_from_branch_id', 'p_to_branch_id', 'p_from_schedule', 'p_from_chains', 'p_to_schedule', 'p_to_slot_index',
-        'p_to_logical_slot_id', 'p_to_coach_id', 'p_month', 'p_dry_run', 'p_marks_only']) {
+        'p_to_logical_slot_id', 'p_to_coach_id', 'p_month', 'p_dry_run']) {
         assert(params.includes(`${p}:`), `RPC params include ${p}`);
     }
+    assert(!/p_marks_only/.test(params), 'never sends p_marks_only (marks never move)');
 
     const preview = fnSource('refreshTransferPreview');
     assert(/rpc\('transfer_student_v2', buildTransferRpcParams\(true\)\)/.test(preview), 'preview = dry run');
@@ -107,26 +108,17 @@ console.log('\nModal behaviour');
     const toast = fnSource('showTransferUndoToast');
     assert(/t\('admin\.attendance\.transfer\.undo'\)/.test(toast), 'toast has an Undo button');
     assert(/rpc\('undo_attendance_transfer', \{\s*p_transfer_id: result\?\.transfer_id/.test(toast), 'Undo calls undo_attendance_transfer');
-    assert(/textContent = t\('admin\.attendance\.transfer\.success'/.test(toast), 'student name rendered as text, not HTML');
+    assert(/textContent = t\('admin\.attendance\.transfer\.success', \{ name: studentName \}\)/.test(toast),
+        'student name rendered as text, not HTML; no moved count');
 }
 
-console.log('\nP3 — delete + re-add hook');
+console.log('\nNo mark-move offer after a delete + re-add');
 {
     const add = fnSource('submitAddStudentToCalendar');
-    const moveIdx = add.indexOf("rpc('move_student_slot_manual'");
-    const hookIdx = add.indexOf('offerPendingMarkTransfer(');
-    assert(moveIdx !== -1 && hookIdx > moveIdx, 'hook runs after move_student_slot_manual');
-    assert(hookIdx > add.indexOf('if (addError)'), 'only after the add succeeded');
-    assert(/if \(addedSlot\)/.test(add), 'only when the add RPC actually ran');
-
-    const offer = fnSource('offerPendingMarkTransfer');
-    assert(/rpc\('get_pending_mark_transfer'/.test(offer), 'calls get_pending_mark_transfer');
-    assert(/confirm\(message\)/.test(offer) && /transfer\.pendingConfirm/.test(offer), 'asks before moving');
-    assert(/p_marks_only: true/.test(offer) && /p_from_chains: \[\]/.test(offer) && /p_dry_run: false/.test(offer),
-        'transfer is marks-only with no source chains');
-    assert(/catch \(e\)[\s\S]*showToast\(t\('admin\.attendance\.transfer\.error'\), 'error'\)/.test(offer), 'failure only toasts');
-    assert(!/hide_student_versioned|move_student_slot_manual|undo_attendance_transfer/.test(offer), 'never undoes the add');
-    assert(/await loadAttendanceData\(\)/.test(offer), 'reloads after moving');
+    assert(add.includes("rpc('move_student_slot_manual'"), 'add still uses move_student_slot_manual');
+    assert(!/offerPendingMarkTransfer|get_pending_mark_transfer|confirm\(/.test(add), 'add never offers to move marks');
+    assert(!/offerPendingMarkTransfer|get_pending_mark_transfer/.test(ADMIN), 'pending-offer code removed from admin-v2.js');
+    assert(!/p_marks_only: true/.test(ADMIN), 'no marks-only transfer anywhere');
 }
 
 console.log('\ni18n ru / kk / en');
@@ -137,17 +129,21 @@ const translations = (() => {
     vm.runInContext(`${I18N}\n;this.__translations = translations;`, ctx);
     return ctx.__translations;
 })();
-const KEYS = ['menu', 'title', 'targetSchedule', 'targetCoach', 'confirm', 'noSchedules', 'loading', 'marksToMove',
-    'noMarks', 'overflow', 'weekdaysShort', 'success', 'undo', 'undone', 'undoError', 'error', 'pendingConfirm']
+const KEYS = ['menu', 'title', 'targetSchedule', 'targetCoach', 'confirm', 'noSchedules', 'loading', 'marksStay',
+    'noMarks', 'success', 'undo', 'undone', 'undoError', 'error']
     .map(k => `admin.attendance.transfer.${k}`);
 for (const key of KEYS) {
     assert(['en', 'ru', 'kk'].every(l => translations[l][key] !== undefined), `${key} in en/ru/kk`);
 }
-for (const key of KEYS.filter(k => !k.endsWith('weekdaysShort'))) {
+for (const key of KEYS) {
     assert(['ru', 'kk'].every(l => translations[l][key] !== translations.en[key]), `${key} translated (not the English text)`);
 }
-assert(['en', 'ru', 'kk'].every(l => Array.isArray(translations[l]['admin.attendance.transfer.weekdaysShort']) &&
-    translations[l]['admin.attendance.transfer.weekdaysShort'].length === 7), 'weekdaysShort has 7 names (Sunday first)');
+for (const k of ['marksToMove', 'overflow', 'weekdaysShort', 'pendingConfirm']) {
+    const key = `admin.attendance.transfer.${k}`;
+    assert(['en', 'ru', 'kk'].every(l => translations[l][key] === undefined), `${key} removed (marks never move)`);
+}
+assert(['en', 'ru', 'kk'].every(l => !/\{(count|name)\}(?!\})/.test(translations[l]['admin.attendance.transfer.success'] +
+    translations[l]['admin.attendance.transfer.marksStay'])), 'success / marksStay use {{}} placeholders');
 assert(translations.ru['admin.attendance.transfer.menu'] === 'Перевести', 'ru menu label is "Перевести"');
 assert(translations.ru['admin.attendance.transfer.undo'] === 'Отменить', 'ru undo label is "Отменить"');
 for (const key of KEYS) {
@@ -161,28 +157,19 @@ console.log('\nPreview rendering');
     const t = (key, params) => {
         let v = translations[lang][key];
         if (v === undefined) v = translations.en[key];
-        if (typeof v === 'string' && params) for (const [k, val] of Object.entries(params)) v = v.split(`{${k}}`).join(val);
+        if (typeof v === 'string' && params) for (const [k, val] of Object.entries(params)) v = v.split(`{{${k}}}`).join(val);
         return v;
     };
-    const ctx = { t, scheduleTypeI18nKey: (s) => ({ mon_wed: 'admin.attendance.monWed', tue_thu: 'admin.attendance.tueThu' })[s] };
+    const ctx = { t, escapeHtml: (x) => String(x), scheduleTypeI18nKey: (s) => ({ mon_wed: 'admin.attendance.monWed', tue_thu: 'admin.attendance.tueThu' })[s] };
     vm.createContext(ctx);
-    const start = ADMIN.indexOf('const TRANSFER_STATUS_ICONS');
-    const end = ADMIN.indexOf('async function submitTransferStudent(');
-    vm.runInContext(`${ADMIN.slice(start, end)}\n;this.render = renderTransferPreview;`, ctx);
+    vm.runInContext(`${fnSource('formatTransferHeader')}\n${fnSource('renderTransferPreview')}\n;this.render = renderTransferPreview;`, ctx);
 
-    const html = ctx.render({
-        moved: [
-            { attendance_id: 'a', status: 'present', from_date: '2026-12-07', to_date: '2026-12-01' },
-            { attendance_id: 'b', status: 'absent', from_date: '2026-12-09', to_date: '2026-12-03' }
-        ],
-        overflow: [{ attendance_id: 'c', status: 'excused', from_date: '2026-12-30' }]
-    }, 'mon_wed');
-    const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-    assert(text.includes('Отметок к переносу: 2'), 'count line');
-    assert(text.includes('Пн 7 → Вт 1') && text.includes('Ср 9 → Чт 3'), 'PRD example: Пн 7 → Вт 1, Ср 9 → Чт 3');
-    assert(html.includes('✓') && html.includes('✗'), 'status icons rendered');
-    assert(text.includes('Не поместилось отметок: 1') && text.includes('Пн-Ср'), 'overflow warning names the old schedule');
-    assert(/отметок нет/.test(ctx.render({ moved: [], overflow: [] }, 'mon_wed')), 'empty month message');
+    const html = ctx.render({ moved: [], overflow: [], moved_count: 0, overflow_count: 0, marks_stay: 3 });
+    const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    assert(text === 'Отметки (3) останутся у прежнего тренера и будут видны в новой таблице только для просмотра.',
+        'one line: marks stay with the previous coach (PRD text)');
+    assert(!/→|переносу|поместилось/.test(text), 'no "will move" / overflow lines');
+    assert(/отметок нет/.test(ctx.render({ moved: [], overflow: [], marks_stay: 0 })), 'empty month message');
 }
 
 console.log('\nupsertAttendance passes time_slot_id');
