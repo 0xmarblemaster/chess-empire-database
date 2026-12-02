@@ -71,7 +71,7 @@ function makeMockClient(tables) {
                 return Promise.resolve(this._resolve()).then(onFulfilled, onRejected);
             },
         };
-        for (const method of ['select', 'eq', 'is', 'or', 'order', 'gte', 'lte', 'in']) {
+        for (const method of ['select', 'eq', 'is', 'or', 'order', 'gte', 'lte', 'in', 'range']) {
             builder[method] = function (...args) {
                 record.chain.push({ method, args });
                 calls.push({ table, method, args });

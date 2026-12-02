@@ -8228,16 +8228,36 @@ async function loadAttendanceData() {
 // This is based on attendance records - students are assigned to the schedule they attend most
 async function loadStudentScheduleAssignments(branchId) {
     try {
-        // Query attendance records to determine schedule assignments
-        const { data, error } = await window.supabaseClient
+        // Query attendance records to determine schedule assignments.
+        // Paged: a branch has 10k+ present rows and PostgREST returns at most
+        // 1000 per request, which silently skewed the per-student counts.
+        // The first page carries an exact count so the remaining pages can be
+        // fetched in parallel (Debut would otherwise take ~14 round trips).
+        const PAGE = 1000;
+        const buildQuery = (withCount) => window.supabaseClient
             .from('attendance')
-            .select('student_id, schedule_type')
+            .select('student_id, schedule_type', withCount ? { count: 'exact' } : undefined)
             .eq('branch_id', branchId)
-            .eq('status', 'present');
+            .eq('status', 'present')
+            .order('id', { ascending: true });
 
-        if (error) {
-            console.error('Error loading schedule assignments:', error);
+        const first = await buildQuery(true).range(0, PAGE - 1);
+        if (first.error) {
+            console.error('Error loading schedule assignments:', first.error);
             return;
+        }
+        const data = [...(first.data || [])];
+        const total = typeof first.count === 'number' ? first.count : data.length;
+        const restPages = [];
+        for (let from = PAGE; from < total; from += PAGE) {
+            restPages.push(buildQuery(false).range(from, from + PAGE - 1));
+        }
+        for (const page of await Promise.all(restPages)) {
+            if (page.error) {
+                console.error('Error loading schedule assignments:', page.error);
+                return;
+            }
+            data.push(...(page.data || []));
         }
 
         // Build assignment map: track how many records per schedule per student

@@ -2426,17 +2426,28 @@ const supabaseData = {
         // NULL time_slot collapses to whichever row Postgres' heap scan returns
         // last, which can be the stale row instead of the latest click. (Postgres
         // treats NULLs as distinct in UNIQUE constraints, so dup rows accumulate.)
-        let attendanceQuery = window.supabaseClient
-            .from('attendance')
-            .select('*')
-            .eq('branch_id', branchId)
-            .gte('attendance_date', startDate)
-            .lte('attendance_date', endDate)
-            .order('updated_at', { ascending: true, nullsFirst: true });
-
-        if (scheduleType) {
-            attendanceQuery = attendanceQuery.eq('schedule_type', scheduleType);
-        }
+        //
+        // PostgREST caps every response at max_rows=1000. A busy branch+schedule
+        // month (Debut tue_thu Nov 2026: 1074 rows) silently lost its NEWEST
+        // marks to that cap, so coaches saw fresh check marks vanish on reload.
+        // Page through everything; `id` is a tiebreaker so page boundaries are
+        // stable when many rows share an updated_at.
+        const makeAttendanceQuery = () => {
+            let q = window.supabaseClient
+                .from('attendance')
+                .select('*')
+                .eq('branch_id', branchId)
+                .gte('attendance_date', startDate)
+                .lte('attendance_date', endDate);
+            if (scheduleType) {
+                q = q.eq('schedule_type', scheduleType);
+            }
+            return q
+                .order('updated_at', { ascending: true, nullsFirst: true })
+                .order('id', { ascending: true });
+        };
+        const attendanceQuery = this._fetchAllPages(makeAttendanceQuery)
+            .then(data => ({ data, error: null }), error => ({ data: null, error }));
 
         // Build students query
         let studentsQuery = window.supabaseClient
@@ -2961,15 +2972,23 @@ const supabaseData = {
                 monthEnd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
             }
 
-            const { data, error } = await window.supabaseClient
-                .from('student_time_slot_assignments')
-                .select('student_id, time_slot_index, effective_from, hidden, logical_slot_id')
-                .eq('branch_id', branchId)
-                .eq('schedule_type', scheduleType)
-                .lte('effective_from', monthEnd)
-                .order('student_id')
-                .order('effective_from', { ascending: false })
-                .order('updated_at', { ascending: false });
+            // Paged: versioned rows accumulate per branch+schedule and would
+            // otherwise be truncated at PostgREST's 1000-row cap.
+            let data, error = null;
+            try {
+                data = await this._fetchAllPages(() => window.supabaseClient
+                    .from('student_time_slot_assignments')
+                    .select('student_id, time_slot_index, effective_from, hidden, logical_slot_id')
+                    .eq('branch_id', branchId)
+                    .eq('schedule_type', scheduleType)
+                    .lte('effective_from', monthEnd)
+                    .order('student_id')
+                    .order('effective_from', { ascending: false })
+                    .order('updated_at', { ascending: false })
+                    .order('id', { ascending: true }));
+            } catch (e) {
+                error = e;
+            }
 
             if (error) {
                 // Table might not exist yet - return empty silently
