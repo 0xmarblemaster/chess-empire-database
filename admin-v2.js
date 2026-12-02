@@ -3133,6 +3133,9 @@ async function submitEditStudent(event) {
             studentData.photoUrl = newPhotoUrl;
         }
 
+        // Placement before the save — for the mark-transfer offer below.
+        const before = { branchId: student.branchId, coachId: student.coachId };
+
         // Update student in Supabase
         const result = await updateStudent(studentId, studentData);
 
@@ -3173,6 +3176,10 @@ async function submitEditStudent(event) {
                     viewCoach(currentCoach);
                 }
             }
+
+            // PRD_ATTENDANCE_TRANSFER_V2.md P3: offer to carry this month's marks.
+            await offerProfileMarkTransfer(studentId, `${studentData.firstName} ${studentData.lastName}`,
+                before, { branchId: studentData.branchId, coachId: studentData.coachId });
         } else {
             // Show error message
             showToast(result.error || t('admin.error.updateFailed'), 'error');
@@ -10881,6 +10888,49 @@ async function offerPendingMarkTransfer(studentId, studentName, branchId, toSche
     } catch (e) {
         console.error('Carrying marks over after add failed:', e);
         showToast(t('admin.attendance.transfer.error'), 'error');
+    }
+}
+
+// First day of the current month in Asia/Almaty (UTC+5, no DST).
+function almatyMonthStart(now = new Date()) {
+    const almaty = new Date(now.getTime() + 5 * 60 * 60 * 1000);
+    return _transferMonthStart(almaty.getUTCFullYear(), almaty.getUTCMonth());
+}
+
+// PRD_ATTENDANCE_TRANSFER_V2.md P3: a coach / branch change saved from the
+// profile leaves this month's marks in the old placement. Offer to move them;
+// "yes" opens the Transfer modal pre-filled on the marks-only path (the save
+// already reassigned the student). Declining keeps today's behaviour.
+async function offerProfileMarkTransfer(studentId, studentName, before, after) {
+    if (!window.supabaseClient?.from || !before.branchId) return;
+    if (before.branchId === after.branchId && before.coachId === after.coachId) return;
+    const monthStart = almatyMonthStart();
+    const [y, m] = monthStart.split('-').map(Number);
+    const nextMonthStart = _transferMonthStart(m === 12 ? y + 1 : y, m % 12);
+    try {
+        const { data, error } = await window.supabaseClient
+            .from('attendance')
+            .select('schedule_type')
+            .eq('student_id', studentId)
+            .eq('branch_id', before.branchId)
+            .gte('attendance_date', monthStart)
+            .lt('attendance_date', nextMonthStart);
+        if (error) throw error;
+        // The day-group holding most of the marks is the old placement.
+        const counts = {};
+        for (const row of data || []) counts[row.schedule_type] = (counts[row.schedule_type] || 0) + 1;
+        const [fromSchedule, count] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [];
+        if (!count) return;
+        if (!confirm(t('admin.attendance.transfer.profileConfirm', { name: studentName, count }))) return;
+        openTransferStudentModal(studentId, studentName, null, {
+            fromBranchId: before.branchId,
+            fromSchedule,
+            monthStart,
+            branchId: after.branchId,
+            coachId: after.coachId
+        });
+    } catch (e) {
+        console.error('Checking marks after the profile save failed:', e);
     }
 }
 

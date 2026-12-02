@@ -1,11 +1,11 @@
 /**
- * PRD_ATTENDANCE_TRANSFER_V2.md P2 — Transfer modal across coaches and
- * branches (DOM-light).
+ * PRD_ATTENDANCE_TRANSFER_V2.md P2 + P3 — Transfer modal across coaches and
+ * branches, and the profile-edit hook (DOM-light).
  * Run: node tests/test-attendance-transfer-v2-ui.js
  *
  * Runs the real transfer section of admin-v2.js in a vm against fake <select>s:
  * Branch → Coach → Days → Time slot cascade, defaults, no-op guard, preview
- * header, RPC args, students refresh + undo, i18n keys.
+ * header, RPC args, students refresh + undo, the profile hook, i18n keys.
  */
 
 'use strict';
@@ -272,6 +272,57 @@ const flush = () => new Promise(r => setImmediate(r));
         assert(/t\('admin\.attendance\.transfer\.openTarget'\)/.test(toast), 'Open table button');
     }
 
+    console.log('\nP3 — profile hook');
+    {
+        const rows = [{ schedule_type: 'mon_wed' }, { schedule_type: 'mon_wed' }, { schedule_type: 'mon_wed' }, { schedule_type: 'tue_thu' }];
+        const { ctx, els, rpcCalls, fromCalls, confirms } = setup({ attendanceRows: rows, rpcResult: { moved: [], overflow: [] } });
+        // Profile already saved: the student is now Vasily @ Gagarin Park.
+        ctx.window.students[0].coachId = 'co-vasily';
+        ctx.window.students[0].branchId = 'br-gagarin';
+        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
+            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-gagarin', coachId: 'co-vasily' });
+        await flush();
+        assert(fromCalls.some(c => c[0] === 'from' && c[1] === 'attendance') &&
+            fromCalls.some(c => c[0] === 'eq' && c[1] === 'branch_id' && c[2] === 'br-debut') &&
+            fromCalls.some(c => c[0] === 'gte' && c[1] === 'attendance_date' && /^\d{4}-\d{2}-01$/.test(c[2])),
+            'counts this month\'s marks in the old branch');
+        assert(confirms.length === 1 && confirms[0].includes('Перенести 3 отметок'), '"Перенести N отметок?" with the largest group');
+        const c = ctx.__ctx();
+        assert(c && c.marksOnly && c.fromBranchObj.id === 'br-debut' && c.fromSchedule === 'mon_wed' &&
+            c.fromChains.length === 0, 'modal opens on the marks-only path from the old placement');
+        assert(els.transferBranchSelect.value === 'br-gagarin' && els.transferCoachSelect.value === 'co-vasily',
+            'pre-filled with the new branch and coach');
+        assert(els.transferMarksOnlyNote.style.display === '', 'marks-only note visible');
+        const p = rpcCalls[rpcCalls.length - 1];
+        assert(p && p.name === 'transfer_student_v2' && p.params.p_marks_only === true && p.params.p_from_branch_id === 'br-debut' &&
+            p.params.p_to_branch_id === 'br-gagarin', 'preview is a marks-only v2 dry run');
+    }
+    {
+        const { ctx, fromCalls, confirms } = setup({ attendanceRows: [{ schedule_type: 'mon_wed' }], confirmAnswer: false });
+        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
+            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-debut', coachId: 'co-azamat' });
+        assert(fromCalls.length === 0 && confirms.length === 0, 'no coach/branch change → nothing asked');
+        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
+            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-debut', coachId: 'co-chingis' });
+        assert(confirms.length === 1 && ctx.__ctx() === null, 'declining keeps today\'s behaviour (no modal)');
+    }
+    {
+        const { ctx, confirms } = setup({ attendanceRows: [] });
+        await ctx.offerProfileMarkTransfer('st-1', 'Aru B',
+            { branchId: 'br-debut', coachId: 'co-azamat' }, { branchId: 'br-gagarin', coachId: 'co-vasily' });
+        assert(confirms.length === 0, 'no marks this month → nothing asked');
+        assert(ctx.almatyMonthStart(new Date('2026-11-30T19:30:00Z')) === '2026-12-01', 'month is the Almaty month (UTC+5)');
+    }
+    {
+        const save = fnSource('submitEditStudent');
+        const updateIdx = save.indexOf('await updateStudent(studentId, studentData)');
+        const beforeIdx = save.indexOf('const before = { branchId: student.branchId, coachId: student.coachId }');
+        const hookIdx = save.indexOf('await offerProfileMarkTransfer(');
+        assert(beforeIdx !== -1 && beforeIdx < updateIdx, 'old placement captured before the save');
+        assert(hookIdx > updateIdx && hookIdx > save.indexOf('if (result.success)') &&
+            hookIdx < save.indexOf('showToast(result.error'), 'hook runs after a successful save only');
+    }
+
     console.log('\nDelete + re-add hook uses v2 across branches');
     {
         const offer = fnSource('offerPendingMarkTransfer');
@@ -280,7 +331,7 @@ const flush = () => new Promise(r => setImmediate(r));
     }
 
     console.log('\ni18n ru / kk / en');
-    const KEYS = ['targetBranch', 'nothingToChange', 'openTarget', 'undoPlacementChanged', 'marksOnlyNote']
+    const KEYS = ['targetBranch', 'nothingToChange', 'openTarget', 'undoPlacementChanged', 'marksOnlyNote', 'profileConfirm']
         .map(k => `admin.attendance.transfer.${k}`);
     for (const key of KEYS) {
         assert(['en', 'ru', 'kk'].every(l => typeof translations[l][key] === 'string' && translations[l][key]), `${key} in en/ru/kk`);
@@ -290,6 +341,7 @@ const flush = () => new Promise(r => setImmediate(r));
         assert(['ru', 'kk'].every(l => translations[l][key] !== translations.en[key]), `${key} translated`);
     }
     assert(translations.ru['admin.attendance.transfer.targetSchedule'] === 'Дни', 'ru "Days" label');
+    assert(/Перенести \{count\} отметок\?/.test(translations.ru['admin.attendance.transfer.profileConfirm']), 'ru "Перенести N отметок?"');
 
     console.log(`\n${passed} passed, ${failed} failed`);
     process.exit(failed ? 1 : 0);
