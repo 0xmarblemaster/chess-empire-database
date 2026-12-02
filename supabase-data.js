@@ -2874,7 +2874,8 @@ const supabaseData = {
      * @param {number} [month] - Displayed calendar month, 0-indexed (e.g. 4 for May)
      * @returns {{assignments: Array<{studentId: string, timeSlotIndex: number}>, hiddenStudentIds: string[]}}
      *   `assignments`: one row per visible (student, slot) pair, carrying the
-     *   slot index from the latest version with effective_from <= month-end.
+     *   slot index from the latest version with effective_from <= month-end
+     *   (a hide dated after day 1 falls back to the version before it).
      *   A student in multiple slots returns multiple rows; the caller
      *   (admin-v2.js loadAttendanceData) groups by studentId into
      *   student.timeSlotIndexes.
@@ -2890,15 +2891,19 @@ const supabaseData = {
      */
     async getTimeSlotAssignments(branchId, scheduleType, year, month) {
         try {
-            let monthEnd;
-            if (typeof year === 'number' && typeof month === 'number') {
-                const lastDay = new Date(year, month + 1, 0).getDate();
-                monthEnd = `${year}-${String(month + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-            } else {
+            if (typeof year !== 'number' || typeof month !== 'number') {
                 const d = new Date();
-                const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-                monthEnd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+                year = d.getFullYear();
+                month = d.getMonth();
             }
+            const mm = String(month + 1).padStart(2, '0');
+            const monthStart = `${year}-${mm}-01`;
+            const monthEnd = `${year}-${mm}-${String(new Date(year, month + 1, 0).getDate()).padStart(2, '0')}`;
+            // A hide dated after day 1 (a move in the middle of the month)
+            // does not hide this month: the student still had the slot for
+            // part of it, so the previous version in the chain decides.
+            // Hides dated on/before day 1 hide the whole month.
+            const hidesWholeMonth = d => d.effective_from <= monthStart;
 
             // Paged: versioned rows accumulate per branch+schedule and would
             // otherwise be truncated at PostgREST's 1000-row cap.
@@ -2933,6 +2938,7 @@ const supabaseData = {
             const latestSeenForStudent = new Set();
             for (const d of data) {
                 if (latestSeenForStudent.has(d.student_id)) continue;
+                if (d.time_slot_index === -1 && !hidesWholeMonth(d)) continue;
                 latestSeenForStudent.add(d.student_id);
                 if (d.time_slot_index === -1) {
                     scheduleWideHidden.add(d.student_id);
@@ -2954,6 +2960,7 @@ const supabaseData = {
                 const slotKey = d.logical_slot_id || `idx:${d.time_slot_index}`;
                 const key = `${d.student_id}|${slotKey}`;
                 if (seen.has(key)) continue;
+                if (d.hidden === true && !hidesWholeMonth(d)) continue;
                 seen.add(key);
                 if (d.hidden === true) continue;
                 if (scheduleWideHidden.has(d.student_id)) continue;

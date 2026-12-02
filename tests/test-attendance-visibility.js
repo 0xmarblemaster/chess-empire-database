@@ -4,6 +4,7 @@
  *
  * Runs the REAL supabase-data.js against a fake Supabase client:
  *   Task 1 — exclusions apply only from their effective_from month onward.
+ *   Task 2 — a hide dated mid-month falls back to the previous version.
  */
 
 'use strict';
@@ -167,6 +168,43 @@ const slotsOf = (res, sid) => res.assignments.filter(a => a.studentId === sid).m
         const calls = body.match(/addStudentSlotExclusion\?\.\([\s\S]*?\);/g) || [];
         assert(calls.length === 2 && calls.every(c => /displayedMonthStart\);$/.test(c)),
             'both exclusion writes pass displayedMonthStart');
+    }
+
+    console.log('\nTask 2 — a move in the middle of the month');
+    {
+        const tables = {
+            student_time_slot_assignments: [
+                // Kasiyev: Tue-Thu slot 0 since forever, moved out on 23 Nov.
+                row('kasiyev', '1970-01-01'), row('kasiyev', '2026-11-23', true),
+                // Hidden on day 1 → whole month hidden (unchanged).
+                row('day1', '1970-01-01'), row('day1', '2026-11-01', true),
+                // Hidden before the month → hidden.
+                row('old', '1970-01-01'), row('old', '2026-10-15', true),
+                // Hidden Oct 1, then a mid-Nov hide again: Nov starts hidden.
+                row('twice', '1970-01-01'), row('twice', '2026-10-01', true), row('twice', '2026-11-17', true),
+                // Only a mid-month hide row in the chain: nothing to fall back to.
+                row('orphan', '2026-11-17', true),
+                // Re-added mid-month after a mid-month hide: latest visible wins.
+                row('back', '1970-01-01'), row('back', '2026-11-10', true), row('back', '2026-11-20', false, 1, 'logical-1'),
+                // Legacy -1 schedule-wide rows.
+                row('legacyMid', '1970-01-01'), row('legacyMid', '2026-11-17', true, -1, null),
+                row('legacyDay1', '1970-01-01'), row('legacyDay1', '2026-11-01', true, -1, null)
+            ]
+        };
+        const { data } = load(tables);
+        const nov = await data.getTimeSlotAssignments(B, 'tue_thu', 2026, 10);
+        assert(same(slotsOf(nov, 'kasiyev'), [0]) && !nov.hiddenStudentIds.includes('kasiyev'),
+            'hide dated 23 Nov → still in the old slot for November');
+        const dec = await data.getTimeSlotAssignments(B, 'tue_thu', 2026, 11);
+        assert(same(slotsOf(dec, 'kasiyev'), []) && dec.hiddenStudentIds.includes('kasiyev'), '…and gone from December');
+        assert(same(slotsOf(nov, 'day1'), []) && nov.hiddenStudentIds.includes('day1'), 'hide dated 1 Nov still hides all of November');
+        assert(same(slotsOf(nov, 'old'), []), 'hide dated before the month still hides');
+        assert(same(slotsOf(nov, 'twice'), []), 'mid-month hide over an earlier hide stays hidden');
+        assert(same(slotsOf(nov, 'orphan'), []) && nov.hiddenStudentIds.includes('orphan'), 'no previous version → hidden');
+        assert(same(slotsOf(nov, 'back').sort(), [0, 1]), 're-added mid-month: old slot for the first part, new slot too');
+        assert(same(slotsOf(nov, 'legacyMid'), [0]), 'legacy -1 row dated mid-month does not hide the month');
+        assert(same(slotsOf(dec, 'legacyMid'), []), 'legacy -1 row hides the next month');
+        assert(same(slotsOf(nov, 'legacyDay1'), []), 'legacy -1 row dated day 1 hides the month');
     }
 
     console.log(`\n${passed} passed, ${failed} failed`);
