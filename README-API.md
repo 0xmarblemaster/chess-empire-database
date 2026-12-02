@@ -497,6 +497,8 @@ Each response uses a consistent envelope:
 | `GET` | `/students/:student_id/registrations` | key | `:student_id` may be the UUID or the Student ID (`CE-00452`). | This student's registrations — `{id, tournament_id, registered_at}`, `registered_at` ascending. Empty array if none. Key-gated (links registrations to student identity) |
 | `POST` | `/tournaments/:id/register` | key | Body: `{ student_id }` / `{ student_code }` OR `{ player_name }`. Optional `external_contact`. Header `x-source: telegram\|whatsapp\|online\|web` |
 | `DELETE` | `/registrations/:registration_id` | key | Cancel a registration; reopens the tournament if it was full |
+| `GET` | `/registrations/events?since_seq=&limit=` | key | WhatsApp confirmation feed — see [9a](#9a-whatsapp-confirmations--registration-events) |
+| `GET` | `/registrations/:registration_id` | key | Notification payload + confirmation message for one live registration |
 | `GET` | `/openapi.json` | — | Hand-written OpenAPI 3.0.3 contract |
 
 ### Bot example
@@ -529,6 +531,102 @@ curl 'https://app.chessempire.kz/api/tournaments-api/students/<uuid>/registratio
 
 The OpenAPI spec at `/openapi.json` is the source of truth for request/response
 shapes — point your client generator there.
+
+## 9a. WhatsApp confirmations / registration events
+
+One key-gated call returns every tournament registration **created** and
+**cancelled** since your last poll — students and guests, from the site, bots
+and the admin dashboard alike — with everything needed to write the WhatsApp
+confirmation. Events are written by database triggers (migration 115), so no
+registration path can skip them. The feed starts empty (no backfill).
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/registrations/events?since_seq=0&limit=100` | Events with `seq > since_seq`, oldest first. `since_seq` must be a non-negative integer (else `400 invalid_input`); `limit` is clamped to 1–500 |
+| `GET` | `/registrations/:registration_id` | `{ ok, registration, delivery, message }` for one live registration (`404 not_found` once deleted) |
+
+Both require `x-api-key` (`401 unauthorized` otherwise).
+
+### Polling contract
+
+1. Start with `since_seq = 0`; persist `last_seq` from every response.
+2. Poll every **60 s** with `since_seq = <stored last_seq>`.
+3. While `has_more` is `true`, call again **immediately** with the new `last_seq`.
+4. `seq` is strictly increasing; process events in order. A registration that
+   is created and cancelled between two polls shows up as two events —
+   `still_registered` tells you whether it currently exists.
+
+### Test mode — who receives the message
+
+`delivery` says where to send. **Send ONLY to `delivery.send_to`; `null` means
+do not send** (`skip_reason` says why).
+
+| `WHATSAPP_NOTIFY_MODE` | `send_to` |
+|---|---|
+| unset / anything but `live` (default: `test`) | `WHATSAPP_TEST_PHONE`, normalized — never the parent / guest. `null` + `skip_reason: "test_phone_not_set"` when unset |
+| `live` | The normalized parent phone (students) or guest phone. `null` + `skip_reason: "no_phone"` when missing |
+
+`original_phone` is always the raw stored phone, so the message can be checked
+in test mode. Switching to live is an env change on the edge function only.
+
+### Example
+
+```bash
+curl 'https://app.chessempire.kz/api/tournaments-api/registrations/events?since_seq=0' \
+  -H 'x-api-key: <CHESS_EMPIRE_API_KEY — see supabase secrets>'
+```
+
+```json
+{
+  "ok": true,
+  "mode": "test",
+  "events": [
+    {
+      "seq": 1,
+      "event": "created",
+      "occurred_at": "2026-12-02T10:00:00+00:00",
+      "registration_id": "6f1c…",
+      "still_registered": true,
+      "payload": {
+        "registration_id": "6f1c…",
+        "registered_at": "2026-12-02T10:00:00+00:00",
+        "source": "web",
+        "participant": { "type": "student", "student_id": "b92f…", "student_code": "CE-00452",
+                         "first_name": "Алия", "last_name": "Ким", "full_name": "Алия Ким", "parent_name": "Ирина Ким" },
+        "contact": { "phone": "8 (701) 123-45-67", "phone_source": "parent_phone", "email": null },
+        "tournament": { "id": "9b2f…", "name": "Кубок Декабря", "league": "B", "date": "2026-12-05",
+                        "start_time": "14:30", "time_format": "10+5", "rounds": 7, "status": "open",
+                        "estimated_duration_minutes": 120 },
+        "branch": { "id": "a046…", "name": "Гагарина", "address": "пр. Гагарина 1" }
+      },
+      "delivery": { "mode": "test", "send_to": "+77770000000", "original_phone": "8 (701) 123-45-67" },
+      "message": { "ru": "Здравствуйте! Алия Ким зарегистрирован(а) на турнир «Кубок Декабря» (Лига B), Гагарина (пр. Гагарина 1). Дата: 05.12.2026, начало в 14:30. Продолжительность — около 2 часов (до ~16:30). Chess Empire" }
+    },
+    {
+      "seq": 2,
+      "event": "cancelled",
+      "registration_id": "71aa…",
+      "still_registered": false,
+      "payload": { "participant": { "type": "guest", "full_name": "Гость Тестов", "…": "…" },
+                   "contact": { "phone": "+7 702 000 00 02", "phone_source": "guest_contact", "email": null }, "…": "…" },
+      "delivery": { "mode": "test", "send_to": "+77770000000", "original_phone": "+7 702 000 00 02" },
+      "message": { "ru": "Здравствуйте! Регистрация Гость Тестов на турнир «Кубок Декабря» (05.12.2026) отменена. Chess Empire" }
+    }
+  ],
+  "last_seq": 2,
+  "has_more": false
+}
+```
+
+Notes:
+
+- `payload` is the live registration; once it is deleted, the snapshot taken
+  at cancellation (contact included) is returned instead.
+- `tournament.league` is the tournament group (`A` / `B` / `C`, or `null`).
+  `start_time` is `HH:MM` or `null`. Duration is an estimate (~2 h).
+- When a whole tournament or student is deleted, its registrations cascade:
+  the cancelled snapshot then lacks the deleted tournament's / student's
+  fields (the message still reads cleanly, without them).
 
 ---
 

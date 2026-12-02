@@ -222,6 +222,9 @@ assert(/\/branches/.test(README), 'README mentions /branches route');
 assert(/\/students\/search/.test(README), 'README mentions /students/search route');
 assert(/\/register/.test(README), 'README mentions register route');
 assert(/openapi/i.test(README), 'README mentions OpenAPI');
+assert(/\/registrations\/events/.test(README), 'README documents GET /registrations/events');
+assert(/every \*\*60 s\*\*/.test(README) && /has_more/.test(README), 'README documents the polling contract');
+assert(/Send ONLY to `delivery\.send_to`; `null` means\s+do not send/.test(README), 'README: send ONLY to delivery.send_to, null = do not send');
 
 // ============================================================================
 // 5. Deploy script
