@@ -149,6 +149,37 @@ assert(/'\/students\/search'/.test(FN), 'routes /students/search');
 assert(/'\/students\/:student_id\/registrations'/.test(FN), 'routes /students/:student_id/registrations');
 assert(/'\/openapi\.json'/.test(FN), 'routes /openapi.json');
 
+// Registration events feed (PRD_REGISTRATION_EVENTS.md).
+function handlerBody(name) {
+    const start = FN.indexOf(`async function ${name}(`);
+    return start < 0 ? '' : FN.slice(start, FN.indexOf('\n}\n', start));
+}
+const EVENTS_FN = handlerBody('getRegistrationEvents');
+const REG_FN = handlerBody('getRegistration');
+assert(/import \{[^}]*decorateEvent[^}]*\} from '\.\/notify-logic\.mjs'/.test(FN), 'imports decorateEvent from ./notify-logic.mjs');
+assert(/Deno\.env\.get\('WHATSAPP_NOTIFY_MODE'\) \?\? 'test'/.test(FN), "WHATSAPP_NOTIFY_MODE defaults to 'test'");
+assert(/Deno\.env\.get\('WHATSAPP_TEST_PHONE'\) \?\? null/.test(FN), 'WHATSAPP_TEST_PHONE unset by default');
+assert(/path === '\/registrations\/events'/.test(FN), 'routes GET /registrations/events');
+assert(/method === 'GET' && \(m = matchPath\('\/registrations\/:registration_id'/.test(FN), 'routes GET /registrations/:registration_id');
+const evRoute = FN.indexOf("path === '/registrations/events'");
+const regGetRoute = FN.indexOf("method === 'GET' && (m = matchPath('/registrations/:registration_id'");
+assert(evRoute > 0 && regGetRoute > evRoute, '/registrations/events is matched before /registrations/:registration_id');
+assert(/^\s*if \(!authorized\(ctx\.req\)\) return err\('unauthorized', 401\)/m.test(EVENTS_FN), 'events feed is key-gated (401)');
+assert(/^\s*if \(!authorized\(ctx\.req\)\) return err\('unauthorized', 401\)/m.test(REG_FN), 'GET registration is key-gated (401)');
+assert(/\/\^\\d\+\$\/\.test\(sinceRaw\)/.test(EVENTS_FN) && /err\('invalid_input', 400\)/.test(EVENTS_FN),
+    'since_seq must be a non-negative integer (400 invalid_input)');
+assert(/rpc\('get_registration_events', \{\s*p_since_seq:[\s\S]*?p_limit:/.test(EVENTS_FN), 'events feed calls rpc get_registration_events');
+assert(/decorateEvent\(e, NOTIFY_OPTS\)/.test(EVENTS_FN), 'every event is decorated with delivery + message');
+assert(/ok\(\{\s*mode: NOTIFY_MODE,\s*events:[\s\S]*last_seq:[\s\S]*has_more:/.test(EVENTS_FN), 'events response is { ok, mode, events, last_seq, has_more }');
+assert(/rpc\('registration_notification_payload', \{\s*p_registration_id: registrationId/.test(REG_FN), 'GET registration calls rpc registration_notification_payload');
+assert(/if \(!data\) return err\('not_found', 404\)/.test(REG_FN), 'GET registration → 404 not_found when payload is null');
+assert(/isUuid\(registrationId\)/.test(REG_FN), 'GET registration validates the uuid');
+assert(/registration: data,\s*delivery: deliveryFor\([\s\S]*message: \{ ru: buildMessageRu\(data, 'created'\) \}/.test(REG_FN),
+    "GET registration response is { ok, registration, delivery, message } (created message)");
+const tourSelects = FN.match(/from\('tournaments'\)\s*\.select\('id, branch_id, name, league,/g) || [];
+assertEqual(tourSelects.length, 2, 'listTournaments + getTournament select league');
+assert(/\n    league: t\.league,/.test(FN), 'listTournaments returns league');
+
 assert(/НИШ/.test(FN), 'branches filter excludes НИШ');
 assert(/zhandosova/i.test(FN), 'branches filter excludes zhandosova');
 assert(/rpc\('register_for_tournament'/.test(FN),
@@ -957,7 +988,7 @@ async function handle(req, supabase) {
     const openapiBlockEnd   = FN.indexOf('// ─── Route handlers');
     assert(openapiBlockStart > 0 && openapiBlockEnd > openapiBlockStart, 'OPENAPI_SPEC block found in edge function source');
     const openapiBlock = FN.slice(openapiBlockStart, openapiBlockEnd);
-    for (const route of ['/branches', '/tournaments', '/tournaments/{id}', '/tournaments/{id}/registrations', '/tournaments/{id}/register', '/registrations/{registration_id}', '/students/search', '/students/{student_id}/registrations', '/openapi.json']) {
+    for (const route of ['/branches', '/tournaments', '/tournaments/{id}', '/tournaments/{id}/registrations', '/tournaments/{id}/register', '/registrations/events', '/registrations/{registration_id}', '/students/search', '/students/{student_id}/registrations', '/openapi.json']) {
         assert(openapiBlock.includes(`'${route}'`), `OpenAPI spec lists path '${route}'`);
     }
     // The OpenAPI Reason schema is built from the runtime REASONS array via
@@ -971,7 +1002,21 @@ async function handle(req, supabase) {
         }
     }
     assert(/title:\s*'Chess Empire — Tournaments API'/.test(openapiBlock), 'OpenAPI title set');
-    assert(/version:\s*'1\.0\.0'/.test(openapiBlock), 'OpenAPI version set');
+    assert(/version:\s*'1\.1\.0'/.test(openapiBlock), 'OpenAPI version bumped to 1.1.0');
+
+    // Registration events feed (PRD_REGISTRATION_EVENTS.md).
+    for (const schema of ['RegistrationEvent', 'NotificationPayload', 'Delivery']) {
+        assert(new RegExp(`\\n      ${schema}: \\{`).test(openapiBlock), `OpenAPI schema ${schema} defined`);
+    }
+    const eventsPath = openapiBlock.slice(openapiBlock.indexOf("'/registrations/events'"), openapiBlock.indexOf("'/registrations/{registration_id}'"));
+    assert(/security: \[\{ ApiKeyAuth: \[\] \}\]/.test(eventsPath), 'OpenAPI: /registrations/events is key-gated');
+    assert(/name: 'since_seq'/.test(eventsPath) && /name: 'limit'/.test(eventsPath), 'OpenAPI: /registrations/events documents since_seq + limit');
+    assert(/store last_seq/.test(eventsPath) && /every 60s/.test(eventsPath) && /has_more/.test(eventsPath),
+        'OpenAPI: documents the polling contract (store last_seq, poll every 60s, repeat while has_more)');
+    const regPath = openapiBlock.slice(openapiBlock.indexOf("'/registrations/{registration_id}'"), openapiBlock.indexOf("'/students/search'"));
+    assert(/get: \{[\s\S]*security: \[\{ ApiKeyAuth: \[\] \}\][\s\S]*delete: \{/.test(regPath),
+        'OpenAPI: GET /registrations/{registration_id} documented and key-gated alongside DELETE');
+    assert(/league: \{ type: 'string', enum: \['A', 'B', 'C'\]/.test(openapiBlock), 'OpenAPI: Tournament schema has league');
 
     console.log(`\n=== Summary ===\n  passed: ${passed}\n  failed: ${failed}\n`);
     if (failed > 0) process.exit(1);

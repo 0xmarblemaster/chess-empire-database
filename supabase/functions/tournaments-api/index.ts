@@ -3,13 +3,15 @@
 // Single Deno edge function that routes on URL path + method. Used by external
 // clients (Telegram bot, WhatsApp bot, "online students" site) and the public
 // tournaments page. The "list" routes are open; the write routes (register +
-// delete) require an x-api-key header.
+// delete) and the WhatsApp confirmation feed (GET /registrations/events,
+// GET /registrations/:id) require an x-api-key header.
 //
 // Mirror of the analytics-tournaments style (Deno serve + CORS + JSON helper).
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { parseStudentCode, parseStudentRef, resolveStudentRef, studentCodeLookup } from '../students-api/students-logic.mjs'
+import { buildMessageRu, decorateEvent, deliveryFor } from './notify-logic.mjs'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -24,6 +26,13 @@ const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const CE_SECRET_KEY = Deno.env.get('CE_SECRET_KEY') ?? ''
 const DB_KEY = CE_SECRET_KEY || SERVICE_ROLE_KEY
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
+// WhatsApp confirmations: anything but 'live' is test mode — messages target
+// WHATSAPP_TEST_PHONE only, never the parent / guest.
+const NOTIFY_OPTS = {
+  mode: Deno.env.get('WHATSAPP_NOTIFY_MODE') ?? 'test',
+  testPhone: Deno.env.get('WHATSAPP_TEST_PHONE') ?? null,
+}
+const NOTIFY_MODE = NOTIFY_OPTS.mode === 'live' ? 'live' : 'test'
 
 const REASONS = [
   'unauthorized', 'not_found', 'closed', 'full',
@@ -98,7 +107,7 @@ const OPENAPI_SPEC = {
   openapi: '3.0.3',
   info: {
     title: 'Chess Empire — Tournaments API',
-    version: '1.0.0',
+    version: '1.1.0',
     description: 'Public registration API for Chess Empire tournaments. Read endpoints are open; write endpoints require an x-api-key header.',
   },
   servers: [
@@ -131,6 +140,7 @@ const OPENAPI_SPEC = {
           branch_id: { type: 'string', format: 'uuid', nullable: true },
           branch: { $ref: '#/components/schemas/Branch' },
           name: { type: 'string' },
+          league: { type: 'string', enum: ['A', 'B', 'C'], nullable: true, description: 'Tournament group' },
           info: { type: 'string', nullable: true },
           tournament_date: { type: 'string', format: 'date' },
           start_time: { type: 'string', nullable: true },
@@ -149,6 +159,80 @@ const OPENAPI_SPEC = {
           source: { type: 'string', enum: ['web', 'telegram', 'whatsapp', 'online', 'admin'] },
           registered_at: { type: 'string', format: 'date-time' },
           display_name: { type: 'string' },
+        },
+      },
+      NotificationPayload: {
+        type: 'object',
+        description: 'Everything needed to write a WhatsApp confirmation for one registration.',
+        properties: {
+          registration_id: { type: 'string', format: 'uuid' },
+          registered_at: { type: 'string', format: 'date-time' },
+          source: { type: 'string', enum: ['web', 'telegram', 'whatsapp', 'online', 'admin'] },
+          participant: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['student', 'guest'] },
+              student_id: { type: 'string', format: 'uuid', nullable: true },
+              student_code: { type: 'string', nullable: true },
+              first_name: { type: 'string', nullable: true },
+              last_name: { type: 'string', nullable: true },
+              full_name: { type: 'string', nullable: true },
+              parent_name: { type: 'string', nullable: true },
+            },
+          },
+          contact: {
+            type: 'object',
+            properties: {
+              phone: { type: 'string', nullable: true, description: 'Raw stored phone (parent phone for students, guest phone for guests)' },
+              phone_source: { type: 'string', enum: ['parent_phone', 'guest_contact'], nullable: true },
+              email: { type: 'string', nullable: true },
+            },
+          },
+          tournament: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', format: 'uuid', nullable: true },
+              name: { type: 'string', nullable: true },
+              league: { type: 'string', nullable: true, description: 'Tournament group (A / B / C)' },
+              date: { type: 'string', format: 'date', nullable: true },
+              start_time: { type: 'string', nullable: true, example: '14:30' },
+              time_format: { type: 'string', nullable: true },
+              rounds: { type: 'integer', nullable: true },
+              status: { type: 'string', nullable: true },
+              estimated_duration_minutes: { type: 'integer', example: 120 },
+            },
+          },
+          branch: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', format: 'uuid', nullable: true },
+              name: { type: 'string', nullable: true },
+              address: { type: 'string', nullable: true },
+            },
+          },
+        },
+      },
+      Delivery: {
+        type: 'object',
+        description: "Where to send. Send ONLY to send_to; null = do not send. Test mode (default) targets WHATSAPP_TEST_PHONE, never the real phone.",
+        properties: {
+          mode: { type: 'string', enum: ['test', 'live'] },
+          send_to: { type: 'string', nullable: true, example: '+77011234567' },
+          original_phone: { type: 'string', nullable: true },
+          skip_reason: { type: 'string', enum: ['no_phone', 'test_phone_not_set'], description: 'Present only when send_to is null' },
+        },
+      },
+      RegistrationEvent: {
+        type: 'object',
+        properties: {
+          seq: { type: 'integer', format: 'int64' },
+          event: { type: 'string', enum: ['created', 'cancelled'] },
+          occurred_at: { type: 'string', format: 'date-time' },
+          registration_id: { type: 'string', format: 'uuid' },
+          still_registered: { type: 'boolean' },
+          payload: { $ref: '#/components/schemas/NotificationPayload' },
+          delivery: { $ref: '#/components/schemas/Delivery' },
+          message: { type: 'object', properties: { ru: { type: 'string' } } },
         },
       },
       StudentSearchHit: {
@@ -258,7 +342,51 @@ const OPENAPI_SPEC = {
         },
       },
     },
+    '/registrations/events': {
+      get: {
+        summary: 'WhatsApp confirmation feed: every registration created / cancelled after since_seq (students + guests, site + admin)',
+        description: 'Polling contract: store last_seq; poll every 60s with since_seq = last_seq; while has_more is true call again immediately. Start at since_seq = 0. Send ONLY to delivery.send_to (null = do not send).',
+        security: [{ ApiKeyAuth: [] }],
+        parameters: [
+          { name: 'since_seq', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
+          { name: 'limit',     in: 'query', schema: { type: 'integer', minimum: 1, maximum: 500, default: 100 } },
+        ],
+        responses: {
+          '200': { description: 'OK', content: { 'application/json': { schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              mode: { type: 'string', enum: ['test', 'live'] },
+              events: { type: 'array', items: { $ref: '#/components/schemas/RegistrationEvent' } },
+              last_seq: { type: 'integer', format: 'int64' },
+              has_more: { type: 'boolean' },
+            },
+          } } } },
+          '400': { description: 'Bad request',  content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '401': { description: 'Unauthorized', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+        },
+      },
+    },
     '/registrations/{registration_id}': {
+      get: {
+        summary: 'Notification payload + confirmation message for one live registration',
+        security: [{ ApiKeyAuth: [] }],
+        parameters: [{ name: 'registration_id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          '200': { description: 'OK', content: { 'application/json': { schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              registration: { $ref: '#/components/schemas/NotificationPayload' },
+              delivery: { $ref: '#/components/schemas/Delivery' },
+              message: { type: 'object', properties: { ru: { type: 'string' } } },
+            },
+          } } } },
+          '400': { description: 'Bad request',  content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '401': { description: 'Unauthorized', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '404': { description: 'Not found',    content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+        },
+      },
       delete: {
         summary: 'Cancel a registration. If the tournament was full, it re-opens.',
         security: [{ ApiKeyAuth: [] }],
@@ -347,7 +475,7 @@ async function listTournaments(ctx: Ctx, url: URL): Promise<Response> {
 
   let q = ctx.supabase
     .from('tournaments')
-    .select('id, branch_id, name, info, tournament_date, start_time, time_format, registration_fee, rounds, capacity, status, branch:branches(id, name)')
+    .select('id, branch_id, name, league, info, tournament_date, start_time, time_format, registration_fee, rounds, capacity, status, branch:branches(id, name)')
     .order('tournament_date', { ascending: true })
   if (branchId) q = q.eq('branch_id', branchId)
   if (upcoming) q = q.gte('tournament_date', new Date().toISOString().slice(0, 10))
@@ -376,6 +504,7 @@ async function listTournaments(ctx: Ctx, url: URL): Promise<Response> {
     branch_id: t.branch_id,
     branch: t.branch || null,
     name: t.name,
+    league: t.league,
     info: t.info,
     tournament_date: t.tournament_date,
     start_time: t.start_time,
@@ -395,7 +524,7 @@ async function getTournament(ctx: Ctx, id: string): Promise<Response> {
 
   const { data: t, error } = await ctx.supabase
     .from('tournaments')
-    .select('id, branch_id, name, info, tournament_date, start_time, time_format, registration_fee, rounds, capacity, status, branch:branches(id, name)')
+    .select('id, branch_id, name, league, info, tournament_date, start_time, time_format, registration_fee, rounds, capacity, status, branch:branches(id, name)')
     .eq('id', id)
     .maybeSingle()
   if (error) throw error
@@ -616,6 +745,48 @@ async function deleteRegistration(ctx: Ctx, registrationId: string): Promise<Res
   return ok()
 }
 
+// Key-gated WhatsApp confirmation feed: every registration created / cancelled
+// after since_seq (students + guests, site + admin), each with the delivery
+// target and the Russian message. Polling contract in README-API.md.
+async function getRegistrationEvents(ctx: Ctx, url: URL): Promise<Response> {
+  if (!authorized(ctx.req)) return err('unauthorized', 401)
+  const sinceRaw = url.searchParams.get('since_seq') ?? '0'
+  const limitRaw = url.searchParams.get('limit') ?? '100'
+  if (!/^\d+$/.test(sinceRaw) || !/^\d+$/.test(limitRaw)) return err('invalid_input', 400)
+
+  const { data, error } = await ctx.supabase.rpc('get_registration_events', {
+    p_since_seq: Number(sinceRaw),
+    p_limit: Number(limitRaw),
+  })
+  if (error) throw error
+
+  const feed = (data || {}) as { events?: Record<string, unknown>[]; last_seq?: number; has_more?: boolean }
+  return ok({
+    mode: NOTIFY_MODE,
+    events: (feed.events || []).map((e) => decorateEvent(e, NOTIFY_OPTS)),
+    last_seq: feed.last_seq ?? Number(sinceRaw),
+    has_more: !!feed.has_more,
+  })
+}
+
+// Key-gated: notification payload of one live registration (contains phones).
+async function getRegistration(ctx: Ctx, registrationId: string): Promise<Response> {
+  if (!authorized(ctx.req)) return err('unauthorized', 401)
+  if (!isUuid(registrationId)) return err('invalid_input', 400)
+
+  const { data, error } = await ctx.supabase.rpc('registration_notification_payload', {
+    p_registration_id: registrationId,
+  })
+  if (error) throw error
+  if (!data) return err('not_found', 404)
+
+  return ok({
+    registration: data,
+    delivery: deliveryFor(data.contact?.phone ?? null, NOTIFY_OPTS),
+    message: { ru: buildMessageRu(data, 'created') },
+  })
+}
+
 // ─── Entry point ──────────────────────────────────────────────────────────
 
 export async function handle(req: Request): Promise<Response> {
@@ -654,6 +825,13 @@ export async function handle(req: Request): Promise<Response> {
     }
     if (method === 'POST' && (m = matchPath('/tournaments/:id/register', path))) {
       const r = await registerPlayer(ctx, m.id); status = r.status; return r
+    }
+    // /registrations/events before /registrations/:registration_id.
+    if (method === 'GET' && path === '/registrations/events') {
+      const r = await getRegistrationEvents(ctx, url); status = r.status; return r
+    }
+    if (method === 'GET' && (m = matchPath('/registrations/:registration_id', path))) {
+      const r = await getRegistration(ctx, m.registration_id); status = r.status; return r
     }
     if (method === 'DELETE' && (m = matchPath('/registrations/:registration_id', path))) {
       const r = await deleteRegistration(ctx, m.registration_id); status = r.status; return r
