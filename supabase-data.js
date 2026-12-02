@@ -2484,20 +2484,25 @@ const supabaseData = {
      * Uses ON CONFLICT to update if exists, insert if new
      */
     async upsertAttendance(attendanceData) {
-        const { studentId, branchId, attendanceDate, scheduleType, timeSlot, status, notes } = attendanceData;
+        const { studentId, branchId, attendanceDate, scheduleType, timeSlot, timeSlotId, status, notes } = attendanceData;
+
+        const row = {
+            student_id: studentId,
+            branch_id: branchId,
+            attendance_date: attendanceDate,
+            schedule_type: scheduleType,
+            time_slot: timeSlot || null,
+            status: status,
+            notes: notes || null,
+            updated_at: new Date().toISOString()
+        };
+        // Only set time_slot_id when known, so a null never overwrites an
+        // existing value on conflict.
+        if (timeSlotId) row.time_slot_id = timeSlotId;
 
         const { data, error } = await window.supabaseClient
             .from('attendance')
-            .upsert([{
-                student_id: studentId,
-                branch_id: branchId,
-                attendance_date: attendanceDate,
-                schedule_type: scheduleType,
-                time_slot: timeSlot || null,
-                status: status,
-                notes: notes || null,
-                updated_at: new Date().toISOString()
-            }], {
+            .upsert([row], {
                 onConflict: 'student_id,attendance_date,schedule_type,time_slot'
             })
             .select()
