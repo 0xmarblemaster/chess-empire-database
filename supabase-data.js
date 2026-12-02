@@ -2467,7 +2467,8 @@ const supabaseData = {
         // PRD_ATTENDANCE_CARRYOVER.md: display-only marks from the table a
         // current student moved out of. Never written back.
         const carried = scheduleType
-            ? await this._getCarriedMarks(branchId, scheduleType, year, month, startDate, students.map(s => s.id))
+            ? await this._getCarriedMarks(branchId, scheduleType, year, month,
+                new Date(Date.UTC(year, month - 3, 1)).toISOString().slice(0, 10), students.map(s => s.id))
             : {};
 
         // Build attendance map: { studentId: { 'YYYY-MM-DD': { status, timeSlot } } }
@@ -2515,8 +2516,8 @@ const supabaseData = {
 
     /**
      * Read-only input for AttendanceCarryover.computeCarriedMarks: every mark
-     * of `studentIds` dated >= startDate in any branch/schedule, plus their
-     * hidden assignment rows and active exclusions. Fail-open: any error
+     * of `studentIds` dated >= startDate (3-month lookback) in any branch/schedule,
+     * plus their slot assignment rows and active exclusions. Fail-open: any error
      * returns {} so the table behaves exactly as without carry-over.
      */
     async _getCarriedMarks(branchId, scheduleType, year, month, startDate, studentIds) {
@@ -2524,7 +2525,7 @@ const supabaseData = {
             const carryover = window.AttendanceCarryover;
             if (!carryover || studentIds.length === 0) return {};
             const marks = [];
-            const hides = [];
+            const slotAsg = [], slotExc = [];
             for (let i = 0; i < studentIds.length; i += 100) {
                 const ids = studentIds.slice(i, i + 100);
                 const [attendanceRows, hiddenRows, exclusionRows] = await Promise.all([
@@ -2537,23 +2538,23 @@ const supabaseData = {
                         .order('id', { ascending: true })),
                     this._fetchAllPages(() => window.supabaseClient
                         .from('student_time_slot_assignments')
-                        .select('student_id, branch_id, schedule_type, effective_from')
+                        .select('student_id, branch_id, schedule_type, effective_from, hidden, time_slot_index, logical_slot_id')
                         .in('student_id', ids)
-                        .eq('hidden', true)
                         .order('id', { ascending: true })),
                     this._fetchAllPages(() => window.supabaseClient
                         .from('student_slot_exclusions')
-                        .select('student_id, branch_id, schedule_type, effective_from')
+                        .select('student_id, branch_id, schedule_type, effective_from, time_slot_index, logical_slot_id')
                         .in('student_id', ids)
                         .eq('active', true)
                         .order('id', { ascending: true }))
                 ]);
                 marks.push(...attendanceRows);
-                hides.push(...hiddenRows, ...exclusionRows);
+                slotAsg.push(...hiddenRows); slotExc.push(...exclusionRows);
             }
             return carryover.computeCarriedMarks({
                 branchId, scheduleType, year, month,
-                students: studentIds.map(id => ({ id })), marks, hides
+                students: studentIds.map(id => ({ id })), marks,
+                slots: { assignments: slotAsg, exclusions: slotExc }
             });
         } catch (e) {
             console.warn('Attendance carry-over unavailable:', e);

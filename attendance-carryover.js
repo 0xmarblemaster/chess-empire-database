@@ -85,7 +85,31 @@
      * first of M, across all branches/schedules, in updated_at order.
      * Returns { studentId: [{ date, status, sourceDate, sourceBranchId, sourceSchedule }] }.
      */
-    function computeCarriedMarks({ branchId, scheduleType, year, month, students = [], marks = [], hides = [] }) {
+    // Student left table (b, s) by hide: every slot he has there is, as of today,
+    // hidden (latest assignment version) or excluded. One live slot = still there.
+    function leftSlotTable(id, b, s, slots, today) {
+        const rows = slots.assignments.filter(a => a.student_id === id && a.branch_id === b && a.schedule_type === s &&
+            (!a.effective_from || a.effective_from <= today));
+        if (!rows.length) return false;
+        const latest = new Map();
+        for (const a of rows) {
+            const key = a.logical_slot_id || `idx:${a.time_slot_index}`;
+            const cur = latest.get(key);
+            if (!cur || String(a.effective_from || '') >= String(cur.effective_from || '')) latest.set(key, a);
+        }
+        const excl = slots.exclusions.filter(e => e.student_id === id && e.branch_id === b && e.schedule_type === s &&
+            (!e.effective_from || e.effective_from <= today));
+        for (const a of latest.values()) {
+            if (a.hidden) continue;
+            const excluded = excl.some(e => (e.logical_slot_id && a.logical_slot_id)
+                ? e.logical_slot_id === a.logical_slot_id
+                : e.time_slot_index === a.time_slot_index);
+            if (!excluded) return false;
+        }
+        return true;
+    }
+
+    function computeCarriedMarks({ branchId, scheduleType, year, month, students = [], marks = [], slots = { assignments: [], exclusions: [] }, today = new Date().toISOString().slice(0, 10) }) {
         const M = monthKey(year, month);
         const monthStart = `${M}-01`;
         const result = {};
@@ -94,11 +118,12 @@
             const own = [];
             const foreign = new Map(); // 'branch|schedule' → Map(date → mark)
             for (const m of marks) {
-                if (m.student_id !== id || !m.attendance_date || m.attendance_date < monthStart) continue;
+                if (m.student_id !== id || !m.attendance_date) continue;
                 if (m.branch_id === branchId && m.schedule_type === scheduleType) {
                     own.push(m.attendance_date);
                     continue;
                 }
+                if (m.attendance_date < monthStart) continue;
                 const key = `${m.branch_id}|${m.schedule_type}`;
                 if (!foreign.has(key)) foreign.set(key, new Map());
                 foreign.get(key).set(m.attendance_date, m); // later row wins per date
@@ -113,12 +138,9 @@
                 const lastF = [...byDate.keys()].sort().pop();
                 if (!lastF.startsWith(M)) continue;
 
-                const departed = b !== branchId ||
-                    own.some(d => d > lastF) ||
-                    hides.some(h => h.student_id === id && h.branch_id === b && h.schedule_type === s &&
-                        (!h.effective_from || h.effective_from >= monthStart));
+                const departed = b !== branchId || own.some(d => d > lastF) || leftSlotTable(id, b, s, slots, today);
                 if (!departed) continue;
-                if (own.some(d => d.startsWith(M) && d <= lastF)) continue;
+                if (own.some(d => d <= lastF)) continue; // was already in T before leaving F: two tables / re-entered
 
                 const sources = [...byDate.values()]
                     .filter(m => m.attendance_date.startsWith(M))

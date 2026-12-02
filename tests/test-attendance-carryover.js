@@ -37,7 +37,7 @@ const ALI_NOV = [2, 4, 9, 11, 16, 18, 23, 30].map(d => mark(nov(d), HALYK, 'mon_
 const ALI_DEC_OWN = [mark('2026-12-01', HALYK, 'tue_thu'), mark('2026-12-03', HALYK, 'tue_thu')];
 const carry = (month, marks, extra = {}) => computeCarriedMarks({
     branchId: HALYK, scheduleType: 'tue_thu', year: 2026, month,
-    students: [{ id: ALI }], marks, hides: [], ...extra
+    students: [{ id: ALI }], marks, today: '2026-12-02', ...extra
 });
 
 console.log('\n=== Ali fixture ===');
@@ -51,11 +51,18 @@ console.log('\n=== Ali fixture ===');
     assert(same(carry(10, [...ALI_NOV, ...ALI_DEC_OWN]), {}), 'nothing carried into October');
     // December view only gets marks >= 1 Dec (no foreign marks there).
     assert(same(carry(12, ALI_DEC_OWN), {}), 'nothing carried into December');
-    // Hide instead of a later own mark also counts as departure.
-    const hides = [{ student_id: ALI, branch_id: HALYK, schedule_type: 'mon_wed', effective_from: '2026-12-01' }];
-    assert(days(carry(11, ALI_NOV, { hides })[ALI] || []).length === 8, 'hide on the old slot also triggers carry-over');
-    const oldHide = [{ student_id: ALI, branch_id: HALYK, schedule_type: 'mon_wed', effective_from: '2026-10-01' }];
-    assert(same(carry(11, ALI_NOV, { hides: oldHide }), {}), 'hide dated before month(lastF) does not count');
+    // Hide instead of a later own mark also counts as departure (slot-aware).
+    const asg = (slot, hidden, from, student = ALI, schedule = 'mon_wed') =>
+        ({ student_id: student, branch_id: HALYK, schedule_type: schedule, time_slot_index: slot, logical_slot_id: null, hidden, effective_from: from });
+    const hidSlot = { assignments: [asg(0, false, '2026-10-01'), asg(0, true, '2026-12-01')], exclusions: [] };
+    assert(days(carry(11, ALI_NOV, { slots: hidSlot })[ALI] || []).length === 8, 'hide on his only old slot triggers carry-over');
+    const futureHide = { assignments: [asg(0, false, '2026-10-01'), asg(0, true, '2026-12-15')], exclusions: [] };
+    assert(same(carry(11, ALI_NOV, { slots: futureHide }), {}), 'hide dated after today does not count yet');
+    const twoSlots = { assignments: [asg(0, false, '2026-10-01'), asg(0, true, '2026-12-01'), asg(1, false, '2026-10-01')], exclusions: [] };
+    assert(same(carry(11, ALI_NOV, { slots: twoSlots }), {}), 'one slot hidden but another live slot in old table → nothing carried');
+    const excluded = { assignments: [asg(0, false, '2026-10-01')],
+        exclusions: [{ student_id: ALI, branch_id: HALYK, schedule_type: 'mon_wed', time_slot_index: 0, logical_slot_id: null, effective_from: '2026-12-01' }] };
+    assert(days(carry(11, ALI_NOV, { slots: excluded })[ALI] || []).length === 8, 'exclusion of his only old slot triggers carry-over');
 }
 
 console.log('\n=== Branch-only change ===');
@@ -68,6 +75,17 @@ console.log('\n=== Branch-only change ===');
 
 console.log('\n=== Dual enrolment / re-entry / still current ===');
 {
+    // Erkin Aslan regression: sat_sun marks, still enrolled in sat_sun, empty tue_thu row.
+    const ERKIN_SAT = [1, 7, 8, 14, 15, 21, 22, 28].map(d => mark(nov(d), HALYK, 'sat_sun'));
+    const erkinSlots = { assignments: [
+        { student_id: ALI, branch_id: HALYK, schedule_type: 'sat_sun', time_slot_index: 2, logical_slot_id: null, hidden: false, effective_from: '2026-10-01' }
+    ], exclusions: [] };
+    assert(same(carry(11, ERKIN_SAT, { slots: erkinSlots }), {}), 'Erkin: still live in old table, no own marks → nothing carried');
+    // Alinur regression: own tue_thu marks in October (lookback) before the foreign marks.
+    const lookback = [mark('2026-10-06', HALYK, 'tue_thu'), mark(nov(2), HALYK, 'mon_wed'), mark(nov(4), HALYK, 'mon_wed'),
+        mark('2026-12-01', HALYK, 'tue_thu')];
+    assert(same(carry(11, lookback), {}), 'own mark in an earlier month (two-table student) → nothing carried');
+
     const interleaved = [
         mark(nov(2), HALYK, 'mon_wed'), mark(nov(3), HALYK, 'tue_thu'),
         mark(nov(4), HALYK, 'mon_wed'), mark(nov(5), HALYK, 'tue_thu'),
@@ -270,7 +288,7 @@ function extractFn(src, name) {
             const html = read(page);
             const carry = html.search(/<script src="attendance-carryover\.js\?v=\d+"><\/script>/);
             assert(carry !== -1 && carry < html.indexOf('supabase-data.js?v='), `${page}: attendance-carryover.js loaded before supabase-data.js`);
-            assert(/supabase-data\.js\?v=1797100000/.test(html), `${page}: supabase-data.js version bumped`);
+            assert(/supabase-data\.js\?v=1797100002/.test(html), `${page}: supabase-data.js version bumped`);
         }
         for (const page of ['admin-v2.html', 'legacy-admin.html']) {
             assert(/admin-v2\.js\?v=1797100000/.test(read(page)), `${page}: admin-v2.js version bumped`);
