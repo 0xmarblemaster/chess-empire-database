@@ -243,8 +243,8 @@ function block(lang) {
     // each language block is delimited by `${lang}: {` ... `}`
     const start = I18N.indexOf(`    ${lang}: {`);
     if (start < 0) return '';
-    // crude: take 70 KB of content forward, which covers the largest block.
-    return I18N.slice(start, start + 80000);
+    // crude: take 120 KB of content forward, which covers the largest block.
+    return I18N.slice(start, start + 120000);
 }
 for (const lang of ['en','ru','kk']) {
     const b = block(lang);
