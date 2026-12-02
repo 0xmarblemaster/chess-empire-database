@@ -114,8 +114,12 @@ for (const label of scenarios) {
 const loadBody = fnBody(SOURCES['admin-v2.js'], 'loadAttendanceData');
 assert(loadBody.length > 0, 'admin-v2.js loadAttendanceData found');
 const tail = loadBody.slice(loadBody.indexOf('student.timeSlotIndexes = Array.from(assignmentMap.get(student.id))'));
-assertEqual((tail.match(/timeSlotIndexes\s*=[^=]/g) || []).length, 1,
-    'loadAttendanceData writes timeSlotIndexes only from saved assignments');
+assertEqual((tail.match(/timeSlotIndexes\s*=[^=]/g) || []).length, 2,
+    'loadAttendanceData writes timeSlotIndexes only from saved assignments + the history fallback');
+// Migration 113 (PRD_ATTENDANCE_VISIBILITY.md): the one other write places a
+// student who has since LEFT this branch, and only when they have no slot.
+assert(/if \(student\.historical && student\.timeSlotIndexes\.length === 0\) \{\s*student\.timeSlotIndexes = \[0\];/.test(tail),
+    'the extra write is gated on history students with no saved slot');
 
 // ============================================================================
 // b. Static guard on slot writes
@@ -124,8 +128,9 @@ console.log('\n=== b. slot writes only at allowed sites ========================
 
 const ALLOWED = {
     'admin-v2.js': {
-        // applying saved DB assignments (getTimeSlotAssignments)
-        loadAttendanceData: 1,
+        // applying saved DB assignments (getTimeSlotAssignments) + the
+        // migration 113 first-slot fallback for students who left the branch
+        loadAttendanceData: 2,
         // drag/drop move between slots (normalise + write the new set)
         moveStudentToTimeSlot: 2,
         // slot delete/hide cleanup (drop the deleted slot from the set)

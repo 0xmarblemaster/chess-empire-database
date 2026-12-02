@@ -8102,7 +8102,10 @@ async function loadAttendanceData() {
                         // getTimeSlotAssignments (migration 061: multi-slot per
                         // schedule). Students are never auto-placed into a slot:
                         // without a saved assignment they stay unassigned.
-                        timeSlotIndexes: []
+                        timeSlotIndexes: [],
+                        // Migration 113: marks saved here before the student
+                        // left this branch (see the fallback below).
+                        historical: student.historical === true
                     };
                 });
             } else {
@@ -8205,7 +8208,7 @@ async function loadAttendanceData() {
             // (PRD_ATTENDANCE_DELETE_FIX.md).
             if (hiddenStudentIds.length > 0) {
                 const hiddenIdSet = new Set(hiddenStudentIds);
-                attendanceCalendarData = attendanceCalendarData.filter(s => !hiddenIdSet.has(s.id));
+                attendanceCalendarData = attendanceCalendarData.filter(s => !hiddenIdSet.has(s.id) || s.historical);
                 // Match the pre-061 cleanup at the old splice site: clear
                 // any cached schedule assignment for the removed students so
                 // capacity checks and the "Add Student" modal do not see
@@ -8221,6 +8224,15 @@ async function loadAttendanceData() {
 
         // Students without a saved assignment are NOT placed into any slot —
         // coaches add students to the attendance grid manually only.
+        // Exception (migration 113): a student who has since left this branch
+        // has no way to be re-added here, so their marks for this month render
+        // in their slot as of the month, else in the first slot.
+        for (const student of attendanceCalendarData) {
+            if (student.historical && student.timeSlotIndexes.length === 0) {
+                student.timeSlotIndexes = [0];
+                attendanceCurrentScheduleStudents.add(student.id);
+            }
+        }
 
         // Render calendar (only after calendar data is processed)
         renderAttendanceCalendar();

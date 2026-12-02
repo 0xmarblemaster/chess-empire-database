@@ -2442,10 +2442,18 @@ const supabaseData = {
             }
         }
 
-        // Run both queries in parallel for faster loading
-        const [studentsResult, attendanceResult] = await Promise.all([
+        // Migration 113: students with marks in this branch+schedule+month who
+        // have since left the branch (the queries above only see the current
+        // branch). Same-branch coach changes already show under the current coach.
+        const historyQuery = scheduleType && coachId !== 'unassigned'
+            ? this._getAttendanceHistoryStudents(branchId, scheduleType, startDate, coachId)
+            : Promise.resolve([]);
+
+        // Run the queries in parallel for faster loading
+        const [studentsResult, attendanceResult, historyStudents] = await Promise.all([
             studentsQuery,
-            attendanceQuery
+            attendanceQuery,
+            historyQuery
         ]);
 
         const { data: students, error: studentsError } = studentsResult;
@@ -2477,15 +2485,54 @@ const supabaseData = {
             console.error('Error fetching attendance records:', attendanceError);
         }
 
+        const currentIds = new Set(students.map(s => s.id));
         return {
-            students: students.map(s => ({
-                id: s.id,
-                studentCode: s.student_code || null,
-                firstName: s.first_name,
-                lastName: s.last_name
-            })),
+            students: [
+                ...students.map(s => ({
+                    id: s.id,
+                    studentCode: s.student_code || null,
+                    firstName: s.first_name,
+                    lastName: s.last_name
+                })),
+                ...historyStudents.filter(s => !currentIds.has(s.id)).map(s => ({
+                    id: s.id,
+                    studentCode: s.student_code || null,
+                    firstName: s.first_name,
+                    lastName: s.last_name,
+                    historical: true
+                }))
+            ],
             attendance: attendanceMap
         };
+    },
+
+    /**
+     * Migration 113: students with marks in this branch+schedule in the month
+     * of `monthStart` whose CURRENT branch differs. Coach view keeps only those
+     * whose coach as of that month was `coachId`; 'all' (null) keeps everyone.
+     * Fail-open: any error (RPC not deployed yet) returns [] = today's list.
+     */
+    async _getAttendanceHistoryStudents(branchId, scheduleType, monthStart, coachId) {
+        try {
+            const { data, error } = await window.supabaseClient.rpc('get_attendance_history_students', {
+                p_branch_id: branchId,
+                p_schedule_type: scheduleType,
+                p_month: monthStart
+            });
+            if (error || !Array.isArray(data)) return [];
+            const ids = data
+                .filter(r => !coachId || coachId === 'all' || r.coach_id_at_month === coachId)
+                .map(r => r.student_id);
+            if (ids.length === 0) return [];
+            const { data: rows, error: studentsError } = await window.supabaseClient
+                .from('students')
+                .select('id, student_code, first_name, last_name')
+                .in('id', ids)
+                .order('last_name');
+            return studentsError || !rows ? [] : rows;
+        } catch (e) {
+            return [];
+        }
     },
 
     /**

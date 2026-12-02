@@ -5,6 +5,7 @@
  * Runs the REAL supabase-data.js against a fake Supabase client:
  *   Task 1 — exclusions apply only from their effective_from month onward.
  *   Task 2 — a hide dated mid-month falls back to the previous version.
+ *   Task 3 — students who left the branch keep their old months' rows.
  */
 
 'use strict';
@@ -205,6 +206,81 @@ const slotsOf = (res, sid) => res.assignments.filter(a => a.studentId === sid).m
         assert(same(slotsOf(nov, 'legacyMid'), [0]), 'legacy -1 row dated mid-month does not hide the month');
         assert(same(slotsOf(dec, 'legacyMid'), []), 'legacy -1 row hides the next month');
         assert(same(slotsOf(nov, 'legacyDay1'), []), 'legacy -1 row dated day 1 hides the month');
+    }
+
+    console.log('\nTask 3 — history students (left the branch) in past months');
+    {
+        const students = [
+            { id: 'stay', student_code: 'CE-1', first_name: 'Stay', last_name: 'A', coach_id: 'azamat', branch_id: B, status: 'active' },
+            { id: 'abylay', student_code: 'CE-2', first_name: 'Abylay', last_name: 'Serik', coach_id: 'vasily', branch_id: 'debut', status: 'active' },
+            { id: 'eldar', student_code: null, first_name: 'Eldar', last_name: 'Oralkhan', coach_id: 'chingis', branch_id: 'almaty1', status: 'active' }
+        ];
+        const attendance = [
+            { id: 'm1', student_id: 'abylay', branch_id: B, attendance_date: '2026-10-06', schedule_type: 'tue_thu', time_slot: null, status: 'present', updated_at: '1' },
+            { id: 'm2', student_id: 'eldar', branch_id: B, attendance_date: '2026-10-08', schedule_type: 'tue_thu', time_slot: null, status: 'absent', updated_at: '2' },
+            { id: 'm3', student_id: 'stay', branch_id: B, attendance_date: '2026-10-08', schedule_type: 'tue_thu', time_slot: null, status: 'present', updated_at: '3' }
+        ];
+        const history = [{ student_id: 'abylay', coach_id_at_month: 'azamat' }, { student_id: 'eldar', coach_id_at_month: 'chingis' }];
+        const rpcs = { get_attendance_history_students: () => ({ data: history, error: null }) };
+        const ids = res => res.students.map(s => s.id);
+
+        const { data, log } = load({ students, attendance }, rpcs);
+        const coach = await data.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, 'azamat');
+        assert(same(ids(coach), ['stay', 'abylay']), "coach view: own students + history students who were this coach's that month");
+        assert(coach.students[1].historical === true && coach.students[0].historical === undefined, 'history rows are flagged');
+        assert(coach.attendance.abylay['2026-10-06'].status === 'present', "their marks are in the attendance map");
+        const call = log.find(l => l.rpc);
+        assert(same(call.args, { p_branch_id: B, p_schedule_type: 'tue_thu', p_month: '2026-10-01' }), 'RPC called with branch, schedule, month start');
+
+        const all = await load({ students, attendance }, rpcs).data.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, null);
+        assert(same(ids(all), ['stay', 'eldar', 'abylay']), "'all' view: every history student, by last name");
+        const other = await load({ students, attendance }, rpcs).data.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, 'vasily');
+        assert(same(ids(other), []), 'another coach sees none of them');
+
+        const { data: d2, log: log2 } = load({ students, attendance }, rpcs);
+        await d2.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, 'unassigned');
+        await d2.getAttendanceCalendarData(B, null, 2026, 10, null);
+        assert(!log2.some(l => l.rpc), "no RPC for the 'unassigned' view or without a schedule");
+
+        const dup = { get_attendance_history_students: () => ({ data: [{ student_id: 'stay', coach_id_at_month: 'azamat' }], error: null }) };
+        const dedup = await load({ students, attendance }, dup).data.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, 'azamat');
+        assert(same(ids(dedup), ['stay']), 'never duplicates a current student');
+
+        const baseline = await load({ students, attendance }, {}).data.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, 'azamat');
+        assert(same(ids(baseline), ['stay']) && Object.keys(baseline.attendance).length === 3, 'RPC missing → exactly today\'s list (fail open)');
+        const throwing = { get_attendance_history_students: () => { throw new Error('network'); } };
+        const thrown = await load({ students, attendance }, throwing).data.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, null);
+        assert(same(ids(thrown), ['stay']), 'RPC throwing → fail open');
+        const noStudents = await load({ students, attendance }, { get_attendance_history_students: { data: [{ student_id: 'ghost', coach_id_at_month: null }], error: null } })
+            .data.getAttendanceCalendarData(B, 'tue_thu', 2026, 10, null);
+        assert(same(ids(noStudents), ['stay']), 'unknown student id is dropped');
+    }
+
+    console.log('\nTask 3 — admin-v2 gives history students a row');
+    {
+        const start = ADMIN_SRC.indexOf('async function loadAttendanceData(');
+        const body = ADMIN_SRC.slice(start, ADMIN_SRC.indexOf('\nasync function ', start + 10));
+        assert(/historical: student\.historical === true/.test(body), 'history flag carried into attendanceCalendarData');
+        assert(/filter\(s => !hiddenIdSet\.has\(s\.id\) \|\| s\.historical\)/.test(body), 'not dropped by the hidden-student filter');
+        assert(/if \(student\.historical && student\.timeSlotIndexes\.length === 0\) \{\s*student\.timeSlotIndexes = \[0\];\s*attendanceCurrentScheduleStudents\.add\(student\.id\);/.test(body),
+            'no slot that month → first slot, and kept by the schedule filter');
+        const fallback = body.indexOf('student.timeSlotIndexes = [0]');
+        assert(fallback > body.indexOf('student.timeSlotIndexes = Array.from(assignmentMap.get(student.id))'),
+            'their slot as of the month wins over the first-slot fallback');
+
+        // Run the fallback + hidden filter on in-memory rows.
+        const ctx = { attendanceCurrentScheduleStudents: new Set() };
+        vm.createContext(ctx);
+        const fb = body.slice(body.indexOf('for (const student of attendanceCalendarData) {', fallback - 200));
+        const loop = fb.slice(0, fb.indexOf('\n        }\n') + 10);
+        ctx.attendanceCalendarData = [
+            { id: 'a', historical: true, timeSlotIndexes: [] },
+            { id: 'b', historical: true, timeSlotIndexes: [2] },
+            { id: 'c', historical: false, timeSlotIndexes: [] }
+        ];
+        vm.runInContext(loop, ctx);
+        assert(same(ctx.attendanceCalendarData.map(s => s.timeSlotIndexes), [[0], [2], []]), 'fallback: [0] only for slot-less history rows');
+        assert(same([...ctx.attendanceCurrentScheduleStudents], ['a']), 'fallback row joins the current-schedule set');
     }
 
     console.log(`\n${passed} passed, ${failed} failed`);
