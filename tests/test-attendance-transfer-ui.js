@@ -69,13 +69,14 @@ console.log('\nModal behaviour');
     const open = fnSource('openTransferStudentModal');
     assert(/_assignmentChainsBySlot\[`\$\{studentId\}:\$\{slotIndex\}`\]/.test(open), 'source chains from _assignmentChainsBySlot');
     assert(/getSlotIndexForPosition\(/.test(open) && /getLogicalSlotIdForPosition\(/.test(open), 'falls back to the displayed position chain');
-    assert(/attendanceCurrentYear/.test(open) && /attendanceCurrentMonth \+ 1/.test(open), 'month = displayed month');
-    assert(/c\.branchIds && c\.branchIds\.includes\(branchObj\.id\)/.test(open), 'coach list = coaches of the branch');
+    assert(/_transferMonthStart\(attendanceCurrentYear, attendanceCurrentMonth\)/.test(open), 'month = displayed month');
+    assert(/c\.branchIds && c\.branchIds\.includes\(branch\.id\)/.test(fnSource('onTransferBranchChange')),
+        'coach list = coaches of the branch');
     assert(/student\?\.coachId/.test(open), "defaults to the student's coach");
 
     const coachChange = fnSource('onTransferCoachChange');
     assert(/getAddStudentScheduleTypes\(/.test(coachChange), 'schedules from the Add-Student sources');
-    assert(/ty !== _transferCtx\.fromSchedule/.test(coachChange), 'current schedule excluded');
+    assert(!/ty !== _transferCtx\.fromSchedule/.test(coachChange), 'current schedule offered (v2: other coach / branch, same days)');
     assert(/TRANSFER_SCHEDULE_WEEKDAYS/.test(coachChange), 'only schedules the transfer mapping knows');
 
     const schedTypes = fnSource('getAddStudentScheduleTypes');
@@ -85,22 +86,22 @@ console.log('\nModal behaviour');
     assert(/getTimeSlotsForBranch\(/.test(fnSource('onTransferScheduleChange')), 'slots via getTimeSlotsForBranch');
 
     const params = fnSource('buildTransferRpcParams');
-    for (const p of ['p_student_id', 'p_branch_id', 'p_from_schedule', 'p_from_chains', 'p_to_schedule', 'p_to_slot_index',
+    for (const p of ['p_student_id', 'p_from_branch_id', 'p_to_branch_id', 'p_from_schedule', 'p_from_chains', 'p_to_schedule', 'p_to_slot_index',
         'p_to_logical_slot_id', 'p_to_coach_id', 'p_month', 'p_dry_run', 'p_marks_only']) {
         assert(params.includes(`${p}:`), `RPC params include ${p}`);
     }
 
     const preview = fnSource('refreshTransferPreview');
-    assert(/rpc\('transfer_student_schedule', buildTransferRpcParams\(true\)\)/.test(preview), 'preview = dry run');
+    assert(/rpc\('transfer_student_v2', buildTransferRpcParams\(true\)\)/.test(preview), 'preview = dry run');
     assert(/seq !== _transferPreviewSeq/.test(preview), 'stale previews are dropped');
 
     const submit = fnSource('submitTransferStudent');
-    assert(/rpc\('transfer_student_schedule', buildTransferRpcParams\(false\)\)/.test(submit), 'confirm = live RPC');
+    assert(/rpc\('transfer_student_v2', buildTransferRpcParams\(false\)\)/.test(submit), 'confirm = live RPC');
     assert(/MAX_TIME_SLOT_CAPACITY/.test(submit) && /DEBUT_MAX_TIME_SLOT_CAPACITY/.test(submit) &&
         /VASILY_MAX_TIME_SLOT_CAPACITY/.test(submit), 'capacity check copied from the add flow');
-    assert(submit.indexOf('studentsInSlot.length >= maxCapacity') < submit.indexOf("rpc('transfer_student_schedule'"),
+    assert(submit.indexOf('studentsInSlot.length >= maxCapacity') < submit.indexOf("rpc('transfer_student_v2'"),
         'capacity checked before the RPC');
-    assert(/showTransferUndoToast\(data, ctx\.studentName\)/.test(submit) && /await loadAttendanceData\(\)/.test(submit),
+    assert(/showTransferUndoToast\(data, ctx\.studentName, \{/.test(submit) && /await loadAttendanceData\(\)/.test(submit),
         'success → undo toast → reload');
 
     const toast = fnSource('showTransferUndoToast');
