@@ -84,13 +84,15 @@ window.mapStudentScheduleTimes = mapStudentScheduleTimes;
 
 // Bulk twin of supabaseData._applySlotExclusions: same rules (logical-id match
 // when both sides carry one, legacy index exclusions always apply, index match
-// for slots with no logical id) but keyed per branch|schedule|student because
-// `resolved` (from resolveStudentScheduleSlots) spans every group at once.
-function filterExcludedSlots(resolved, exclusionRows) {
+// for slots with no logical id, month scope) but keyed per
+// branch|schedule|student because `resolved` (from resolveStudentScheduleSlots)
+// spans every group at once.
+function filterExcludedSlots(resolved, exclusionRows, monthEnd = null) {
     const excludedByLogical = new Set();
     const excludedByIndex = new Set();
     const excludedByIndexLegacy = new Set();
     for (const e of exclusionRows || []) {
+        if (!exclusionAppliesToMonth(e, monthEnd)) continue;
         const scope = `${e.branch_id}|${e.schedule_type}|${e.student_id}`;
         const idxKey = `${scope}|idx:${e.time_slot_index}`;
         if (e.logical_slot_id) excludedByLogical.add(`${scope}|${e.logical_slot_id}`);
@@ -107,6 +109,13 @@ function filterExcludedSlots(resolved, exclusionRows) {
     });
 }
 window.filterExcludedSlots = filterExcludedSlots;
+
+// Migration 113: an exclusion applies from its effective_from (the month the
+// student was deleted in) onward; NULL = legacy row, every month. No monthEnd
+// = no month scope.
+function exclusionAppliesToMonth(exclusion, monthEnd) {
+    return !monthEnd || !exclusion.effective_from || exclusion.effective_from <= monthEnd;
+}
 
 // students column lists. Migration 107 revokes anon SELECT on the private
 // (staff-only) columns, so any logged-out query naming one of them — or using
@@ -2966,7 +2975,7 @@ const supabaseData = {
             // an active exclusion for that student. Fail open: if the table is
             // absent (not yet migrated) the query errors and we skip filtering,
             // so the frontend can deploy before the migration is applied.
-            resolved = await this._applySlotExclusions(resolved, branchId, scheduleType);
+            resolved = await this._applySlotExclusions(resolved, branchId, scheduleType, monthEnd);
 
             // Recompute the set of students that still contribute a visible slot
             // AFTER exclusions, so hiddenStudentIds below stays correct.
@@ -3043,7 +3052,7 @@ const supabaseData = {
                     const [branchId, scheduleType] = g.split('|');
                     return this._applySlotExclusions(
                         slots.filter(s => s.branchId === branchId && s.scheduleType === scheduleType),
-                        branchId, scheduleType);
+                        branchId, scheduleType, monthEnd);
                 })
             ]);
             if (timeSlotsRes.error || !timeSlotsRes.data) return [];
@@ -3135,7 +3144,7 @@ const supabaseData = {
                     .order('id', { ascending: true })),
                 this._fetchAllPages(() => window.supabaseClient
                     .from('student_slot_exclusions')
-                    .select('student_id, branch_id, schedule_type, logical_slot_id, time_slot_index')
+                    .select('*')
                     .eq('active', true)
                     .order('id', { ascending: true }))
                     .catch(() => [])
@@ -3149,7 +3158,7 @@ const supabaseData = {
             for (const s of students || []) {
                 const rows = rowsByStudent.get(s.id);
                 if (!rows) continue;
-                const slots = filterExcludedSlots(resolveStudentScheduleSlots(rows), exclusionRows);
+                const slots = filterExcludedSlots(resolveStudentScheduleSlots(rows), exclusionRows, monthEnd);
                 const times = mapStudentScheduleTimes(slots, timeSlotRows, s.coachId || null);
                 if (times.length) out.set(s.id, times);
             }
@@ -3165,14 +3174,18 @@ const supabaseData = {
      * for the student, by logical_slot_id OR physical index. Fail-open: if the
      * student_slot_exclusions table is absent or the query errors, return the
      * input unchanged so the read path keeps working pre-migration.
+     * Migration 113: exclusions dated after `monthEnd` do not apply to that
+     * month. select('*') so a missing effective_from column (pre-113) reads
+     * as a legacy all-months exclusion instead of an error.
      * @param {Array} resolved - [{ studentId, timeSlotIndex, logicalSlotId }]
+     * @param {string} [monthEnd] - 'YYYY-MM-DD' last day of the rendered month
      * @returns {Promise<Array>} filtered resolved list
      */
-    async _applySlotExclusions(resolved, branchId, scheduleType) {
+    async _applySlotExclusions(resolved, branchId, scheduleType, monthEnd = null) {
         try {
             const { data, error } = await window.supabaseClient
                 .from('student_slot_exclusions')
-                .select('student_id, logical_slot_id, time_slot_index')
+                .select('*')
                 .eq('branch_id', branchId)
                 .eq('schedule_type', scheduleType)
                 .eq('active', true);
@@ -3189,6 +3202,7 @@ const supabaseData = {
             const excludedByIndex = new Set();          // any exclusion, by index
             const excludedByIndexLegacy = new Set();    // exclusions with no logical id
             for (const e of data) {
+                if (!exclusionAppliesToMonth(e, monthEnd)) continue;
                 const idxKey = `${e.student_id}|idx:${e.time_slot_index}`;
                 if (e.logical_slot_id) {
                     excludedByLogical.add(`${e.student_id}|${e.logical_slot_id}`);
@@ -3220,8 +3234,11 @@ const supabaseData = {
      * resurrect in a slot. Upserts one row per (student, branch, schedule,
      * physical slot), carrying the logical id when known. Fail-open: swallow
      * the error if the table is absent so delete still succeeds pre-migration.
+     * Migration 113: `effectiveFrom` (first day of the displayed month) scopes
+     * the exclusion to that month onward; on re-delete the DB keeps the
+     * earlier date. Pre-113 (no column) the write retries without it.
      */
-    async addStudentSlotExclusion(studentId, branchId, scheduleType, timeSlotIndex, logicalSlotId = null) {
+    async addStudentSlotExclusion(studentId, branchId, scheduleType, timeSlotIndex, logicalSlotId = null, effectiveFrom = null) {
         try {
             const row = {
                 student_id: studentId,
@@ -3231,11 +3248,17 @@ const supabaseData = {
                 active: true
             };
             if (logicalSlotId) row.logical_slot_id = logicalSlotId;
-            const { error } = await window.supabaseClient
+            if (effectiveFrom) row.effective_from = effectiveFrom;
+            const upsert = () => window.supabaseClient
                 .from('student_slot_exclusions')
                 .upsert([row], {
                     onConflict: 'student_id,branch_id,schedule_type,time_slot_index'
                 });
+            let { error } = await upsert();
+            if (error && row.effective_from) {
+                delete row.effective_from;
+                ({ error } = await upsert());
+            }
             if (error) {
                 console.log('student_slot_exclusions not available (skipping exclusion write):', error.message);
                 return false;

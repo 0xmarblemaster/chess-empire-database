@@ -10282,10 +10282,12 @@ async function deleteStudentFromCalendar(studentId, studentName, slotIndex) {
                     // Migration 086: also record a HARD exclusion for this
                     // chain so the student can never resurrect via a stale row
                     // the shadow logic missed. Fail-open (no-op pre-migration).
+                    // Migration 113: dated like the hide, so earlier months
+                    // keep the student and their marks.
                     await window.supabaseData?.addStudentSlotExclusion?.(
                         studentId, branchObj.id, attendanceCurrentSchedule,
                         chain.physicalIndex !== null ? chain.physicalIndex : slotIndex,
-                        chain.logicalSlotId);
+                        chain.logicalSlotId, displayedMonthStart);
                 }
             } else {
                 // Safety fallback: no recorded chain for this displayed slot
@@ -10314,7 +10316,7 @@ async function deleteStudentFromCalendar(studentId, studentName, slotIndex) {
                 await window.supabaseData?.addStudentSlotExclusion?.(
                     studentId, branchObj.id, attendanceCurrentSchedule,
                     hidePhysicalIndex !== null ? hidePhysicalIndex : slotIndex,
-                    hideLogicalId);
+                    hideLogicalId, displayedMonthStart);
             }
 
             // Remove only this slot from the student's local timeSlotIndexes.

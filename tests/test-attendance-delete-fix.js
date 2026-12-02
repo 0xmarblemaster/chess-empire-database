@@ -134,7 +134,7 @@ console.log('\n=== supabase-data.js source contract ============================
 const SDATA_SRC = fs.readFileSync(path.join(ROOT, 'supabase-data.js'), 'utf8');
 
 const getBody = methodBody(SDATA_SRC, 'getTimeSlotAssignments');
-assert(/resolved = await this\._applySlotExclusions\(resolved, branchId, scheduleType\)/.test(getBody),
+assert(/resolved = await this\._applySlotExclusions\(resolved, branchId, scheduleType, monthEnd\)/.test(getBody),
     'getTimeSlotAssignments applies the exclusion filter as the FINAL step');
 
 const applyBody = methodBody(SDATA_SRC, '_applySlotExclusions');
