@@ -8130,8 +8130,14 @@ async function loadAttendanceData() {
         attendanceCurrentScheduleStudents = new Set();
 
         if (timeSlotAssignmentsResult.status === 'fulfilled' && timeSlotAssignmentsResult.value) {
-            const { assignments: savedAssignments = [], hiddenStudentIds = [] } =
+            const { assignments: allSavedAssignments = [], hiddenStudentIds = [] } =
                 timeSlotAssignmentsResult.value || { assignments: [], hiddenStudentIds: [] };
+            // A slot kept only by a mid-month move stays in this month's
+            // table only while the student has marks in it.
+            const _studentsWithMarks = new Set(attendanceCalendarData
+                .filter(s => (s.attendance || []).length > 0).map(s => s.id));
+            const savedAssignments = allSavedAssignments.filter(a =>
+                !a.midMonthOnly || _studentsWithMarks.has(a.studentId));
 
             // Build studentId → Set<slotIndex> map for quick lookup.
             // Migration 076: prefer the assignment's stable logical_slot_id,

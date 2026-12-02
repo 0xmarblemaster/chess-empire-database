@@ -206,6 +206,29 @@ const slotsOf = (res, sid) => res.assignments.filter(a => a.studentId === sid).m
         assert(same(slotsOf(nov, 'legacyMid'), [0]), 'legacy -1 row dated mid-month does not hide the month');
         assert(same(slotsOf(dec, 'legacyMid'), []), 'legacy -1 row hides the next month');
         assert(same(slotsOf(nov, 'legacyDay1'), []), 'legacy -1 row dated day 1 hides the month');
+        const flag = (r, id) => r.assignments.filter(a => a.studentId === id).map(a => a.midMonthOnly);
+        assert(same(flag(nov, 'kasiyev'), [true]), 'slot kept by a mid-month hide is flagged midMonthOnly');
+        assert(same(flag(nov, 'legacyMid'), [true]), 'slot kept by a mid-month -1 row is flagged midMonthOnly');
+        assert(same(flag(nov, 'back').sort(), [false, true]), 're-added slot is not flagged, the old one is');
+    }
+
+    console.log('\nTask 2 — admin-v2 drops mid-month-only slots without marks');
+    {
+        const start = ADMIN_SRC.indexOf('async function loadAttendanceData(');
+        const body = ADMIN_SRC.slice(start, ADMIN_SRC.indexOf('\nasync function ', start + 10));
+        const from = body.indexOf('const _studentsWithMarks');
+        const snippet = body.slice(from, body.indexOf('!a.midMonthOnly || _studentsWithMarks.has(a.studentId));', from) + 57);
+        const ctx = {
+            attendanceCalendarData: [{ id: 'marked', attendance: [{}] }, { id: 'empty', attendance: [] }, { id: 'stay', attendance: [] }],
+            allSavedAssignments: [
+                { studentId: 'marked', midMonthOnly: true },
+                { studentId: 'empty', midMonthOnly: true },
+                { studentId: 'stay', midMonthOnly: false }
+            ]
+        };
+        vm.createContext(ctx);
+        vm.runInContext(snippet + '\nthis.out = savedAssignments.map(a => a.studentId);', ctx);
+        assert(same(ctx.out, ['marked', 'stay']), 'moved mid-month with no marks here → no row; with marks → row kept');
     }
 
     console.log('\nTask 3 — history students (left the branch) in past months');

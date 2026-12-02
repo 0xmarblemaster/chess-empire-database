@@ -2983,9 +2983,17 @@ const supabaseData = {
             // student is schedule-wide hidden for this month.
             const scheduleWideHidden = new Set();
             const latestSeenForStudent = new Set();
+            // Slots shown only because a mid-month hide was skipped. The
+            // caller keeps them only when the student has marks this month,
+            // so a moved student does not linger as an empty row.
+            const midMonthWide = new Set();
+            const midMonthKeys = new Set();
             for (const d of data) {
                 if (latestSeenForStudent.has(d.student_id)) continue;
-                if (d.time_slot_index === -1 && !hidesWholeMonth(d)) continue;
+                if (d.time_slot_index === -1 && !hidesWholeMonth(d)) {
+                    midMonthWide.add(d.student_id);
+                    continue;
+                }
                 latestSeenForStudent.add(d.student_id);
                 if (d.time_slot_index === -1) {
                     scheduleWideHidden.add(d.student_id);
@@ -3007,7 +3015,10 @@ const supabaseData = {
                 const slotKey = d.logical_slot_id || `idx:${d.time_slot_index}`;
                 const key = `${d.student_id}|${slotKey}`;
                 if (seen.has(key)) continue;
-                if (d.hidden === true && !hidesWholeMonth(d)) continue;
+                if (d.hidden === true && !hidesWholeMonth(d)) {
+                    midMonthKeys.add(key);
+                    continue;
+                }
                 seen.add(key);
                 if (d.hidden === true) continue;
                 if (scheduleWideHidden.has(d.student_id)) continue;
@@ -3017,7 +3028,8 @@ const supabaseData = {
                     // Migration 076: stable slot identity. The caller prefers
                     // this over timeSlotIndex to stay renumber-safe; NULL for
                     // legacy rows falls back to the positional index.
-                    logicalSlotId: d.logical_slot_id || null
+                    logicalSlotId: d.logical_slot_id || null,
+                    midMonthOnly: midMonthWide.has(d.student_id) || midMonthKeys.has(key)
                 });
             }
 
