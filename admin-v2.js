@@ -10711,6 +10711,10 @@ async function submitTransferStudent() {
         showToast(t('admin.attendance.selectScheduleError') || 'Please select a schedule', 'error');
         return;
     }
+    if (!coach && ctx.currentCoachId && !ctx.marksOnly) {
+        showToast(t('admin.attendance.selectCoachError') || 'Please select a coach', 'error');
+        return;
+    }
     if (slotValue === '' && !ctx.marksOnly) {
         showToast(t('admin.attendance.selectTimeSlotError') || 'Please select a time slot', 'error');
         return;

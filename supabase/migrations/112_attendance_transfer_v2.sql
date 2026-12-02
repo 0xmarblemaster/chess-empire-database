@@ -332,6 +332,11 @@ BEGIN
     RAISE EXCEPTION 'transfer_student_v2: student % not found', p_student_id;
   END IF;
 
+  -- A full transfer with no target coach would clear the student's coach.
+  IF NOT p_dry_run AND NOT p_marks_only AND p_to_coach_id IS NULL AND v_coach IS NOT NULL THEN
+    RAISE EXCEPTION 'transfer_student_v2: p_to_coach_id is required (the student has a coach)';
+  END IF;
+
   -- Coach or branch change -> profile-edit permission; else the 111 check.
   IF p_from_branch_id <> p_to_branch_id OR v_coach IS DISTINCT FROM p_to_coach_id THEN
     PERFORM attendance_transfer_assert_placement_permission(p_student_id);

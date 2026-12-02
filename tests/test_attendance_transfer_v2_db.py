@@ -242,6 +242,8 @@ def run_tests(psycopg2, port):
           'target coach must belong to the target branch')
     check(raises(conn, lambda c: v2(c, p_to_slot_index=None), 'p_to_slot_index is required'),
           'full transfer needs a slot')
+    check(raises(conn, lambda c: v2(c, p_to_coach_id=None), 'p_to_coach_id is required'),
+          'full transfer cannot clear the student\'s coach')
 
     print('\nlive cross-branch + cross-coach transfer')
     r = v2(cur)
