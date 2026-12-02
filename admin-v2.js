@@ -8091,6 +8091,25 @@ async function loadAttendanceData() {
                         notes: record.notes,
                         id: record.id
                     }));
+                    // PRD_ATTENDANCE_CARRYOVER.md: marks from the table the
+                    // student moved out of, shown read-only where there is no
+                    // own record. Never saved here.
+                    if (!student.historical) {
+                        for (const c of (rawData.carried || {})[student.id] || []) {
+                            if (attendanceArray.some(a => a.attendance_date === c.date)) continue;
+                            attendanceArray.push({
+                                attendance_date: c.date,
+                                status: c.status,
+                                time_slot: null,
+                                notes: null,
+                                id: null,
+                                carried: true,
+                                sourceDate: c.sourceDate,
+                                sourceBranchId: c.sourceBranchId,
+                                sourceSchedule: c.sourceSchedule
+                            });
+                        }
+                    }
 
                     return {
                         id: student.id,
@@ -8133,9 +8152,10 @@ async function loadAttendanceData() {
             const { assignments: allSavedAssignments = [], hiddenStudentIds = [] } =
                 timeSlotAssignmentsResult.value || { assignments: [], hiddenStudentIds: [] };
             // A slot kept only by a mid-month move stays in this month's
-            // table only while the student has marks in it.
+            // table only while the student has marks in it. Carried marks
+            // are display-only and never decide membership.
             const _studentsWithMarks = new Set(attendanceCalendarData
-                .filter(s => (s.attendance || []).length > 0).map(s => s.id));
+                .filter(s => (s.attendance || []).some(a => !a.carried)).map(s => s.id));
             const savedAssignments = allSavedAssignments.filter(a =>
                 !a.midMonthOnly || _studentsWithMarks.has(a.studentId));
 
@@ -8518,7 +8538,7 @@ function renderAttendanceCalendar(preFilteredData = null) {
         if (attendanceCurrentTimeSlot && attendanceCurrentTimeSlot !== 'all' && attendanceCurrentTimeSlot !== '') {
             filteredData = filteredData.filter(s =>
                 s.attendance.some(a => a.time_slot === attendanceCurrentTimeSlot) ||
-                s.attendance.length === 0
+                s.attendance.every(a => a.carried)
             );
         }
 
@@ -8807,8 +8827,11 @@ function renderAttendanceCalendar(preFilteredData = null) {
                         checkboxIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
                     }
 
+                    const carriedAttrs = attendance?.carried
+                        ? ` carried" title="${escapeHtml(carriedMarkTitle(attendance))}`
+                        : '';
                     bodyHtml += `
-                        <td class="attendance-checkbox-cell"
+                        <td class="attendance-checkbox-cell${carriedAttrs}"
                             data-student-id="${student.id}"
                             data-date="${dateStr}"
                             data-time-slot="${timeSlot}"
@@ -9232,8 +9255,30 @@ function toggleTimeSlotExpanded(slotId) {
 }
 
 // Toggle attendance status on cell click
+// PRD_ATTENDANCE_CARRYOVER.md: tooltip for a mark shown from the old table.
+function carriedMarkTitle(record) {
+    const branch = (window.branches || []).find(b => b.id === record.sourceBranchId);
+    const daysKey = scheduleTypeI18nKey(record.sourceSchedule);
+    const [y, m, d] = record.sourceDate.split('-');
+    return t('admin.attendance.carried.title', {
+        branch: branch ? branch.name : '',
+        days: daysKey ? t(daysKey) : record.sourceSchedule,
+        date: `${d}.${m}.${y}`
+    });
+}
+
+// Carried marks are read-only: true (and a toast) when the cell shows one.
+function isCarriedAttendanceCell(studentId, dateStr) {
+    const studentData = attendanceCalendarData.find(s => s.id === studentId);
+    const record = studentData ? findAttendanceRecord(studentData.attendance, dateStr) : null;
+    if (!record?.carried) return false;
+    showToast(t('admin.attendance.carried.readOnly'), 'info');
+    return true;
+}
+
 async function toggleAttendanceStatus(studentId, dateStr, cell) {
     if (!attendanceCurrentBranch) return;
+    if (isCarriedAttendanceCell(studentId, dateStr)) return;
 
     // Find branch ID
     const branchObj = window.branches.find(b => b.name === attendanceCurrentBranch);
@@ -9382,6 +9427,7 @@ function updateCheckboxUI(checkbox, status) {
 // Toggle attendance checkbox (simplified present/absent toggle)
 async function toggleAttendanceCheckbox(studentId, dateStr, cell) {
     if (!attendanceCurrentBranch) return;
+    if (isCarriedAttendanceCell(studentId, dateStr)) return;
     if (cell.dataset.processing === 'true') return;
     cell.dataset.processing = 'true';
 

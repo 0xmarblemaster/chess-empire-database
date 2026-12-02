@@ -3356,6 +3356,13 @@ td {
     height: 16px;
 }
 
+/* PRD_ATTENDANCE_CARRYOVER.md: read-only mark shown from the previous table */
+.attendance-checkbox-cell.carried .attendance-checkbox {
+    opacity: 0.5;
+    border-style: dashed;
+    cursor: default;
+}
+
 /* ====================================
    ATTENDANCE MODE SELECTOR
    ==================================== */
