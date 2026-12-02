@@ -85,6 +85,9 @@ console.log('\n=== Dual enrolment / re-entry / still current ===');
     const lookback = [mark('2026-10-06', HALYK, 'tue_thu'), mark(nov(2), HALYK, 'mon_wed'), mark(nov(4), HALYK, 'mon_wed'),
         mark('2026-12-01', HALYK, 'tue_thu')];
     assert(same(carry(11, lookback), {}), 'own mark in an earlier month (two-table student) → nothing carried');
+    // Ali's real history: Tue-Thu in Aug/early Sep, Mon-Wed Sep-Nov, back to Tue-Thu in Dec.
+    const earlierStint = [mark('2026-08-04', HALYK, 'tue_thu'), mark('2026-09-03', HALYK, 'tue_thu'), ...ALI_NOV, ...ALI_DEC_OWN];
+    assert(days(carry(11, earlierStint)[ALI] || []).length === 8, 'own marks older than the previous month (earlier stint) do not block carry-over');
 
     const interleaved = [
         mark(nov(2), HALYK, 'mon_wed'), mark(nov(3), HALYK, 'tue_thu'),
@@ -288,7 +291,7 @@ function extractFn(src, name) {
             const html = read(page);
             const carry = html.search(/<script src="attendance-carryover\.js\?v=\d+"><\/script>/);
             assert(carry !== -1 && carry < html.indexOf('supabase-data.js?v='), `${page}: attendance-carryover.js loaded before supabase-data.js`);
-            assert(/supabase-data\.js\?v=1797100002/.test(html), `${page}: supabase-data.js version bumped`);
+            assert(/supabase-data\.js\?v=1797100003/.test(html), `${page}: supabase-data.js version bumped`);
         }
         for (const page of ['admin-v2.html', 'legacy-admin.html']) {
             assert(/admin-v2\.js\?v=1797100000/.test(read(page)), `${page}: admin-v2.js version bumped`);

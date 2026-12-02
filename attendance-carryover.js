@@ -140,7 +140,10 @@
 
                 const departed = b !== branchId || own.some(d => d > lastF) || leftSlotTable(id, b, s, slots, today);
                 if (!departed) continue;
-                if (own.some(d => d <= lastF)) continue; // was already in T before leaving F: two tables / re-entered
+                // Own mark in T from the previous month up to lastF: two tables / re-entered.
+                // Older own marks are an earlier stint in T, not a second table.
+                const prevStart = monthKey(month === 1 ? year - 1 : year, month === 1 ? 12 : month - 1) + '-01';
+                if (own.some(d => d >= prevStart && d <= lastF)) continue;
 
                 const sources = [...byDate.values()]
                     .filter(m => m.attendance_date.startsWith(M))
