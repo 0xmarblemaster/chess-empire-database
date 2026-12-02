@@ -276,7 +276,7 @@ function extractFn(src, name) {
             assert(/admin-v2\.js\?v=1797100000/.test(read(page)), `${page}: admin-v2.js version bumped`);
         }
         for (const page of fs.readdirSync(ROOT).filter(f => f.endsWith('.html') && /i18n\.js\?v=/.test(read(f)))) {
-            assert(/i18n\.js\?v=1797100000/.test(read(page)), `${page}: i18n.js version bumped`);
+            assert(/i18n\.js\?v=1797100001/.test(read(page)), `${page}: i18n.js version bumped`);
         }
 
         const i18n = read('i18n.js');
@@ -286,7 +286,7 @@ function extractFn(src, name) {
         vm.runInContext(`this.T = ${extractBlock(i18n, literalStart)};`, ctx);
         for (const lang of ['ru', 'kk', 'en']) {
             const title = ctx.T[lang]['admin.attendance.carried.title'];
-            assert(typeof title === 'string' && ['{branch}', '{days}', '{date}'].every(p => title.includes(p)), `${lang}: carried tooltip key`);
+            assert(typeof title === 'string' && ['{{branch}}', '{{days}}', '{{date}}'].every(p => title.includes(p)), `${lang}: carried tooltip key`);
             assert(typeof ctx.T[lang]['admin.attendance.carried.readOnly'] === 'string', `${lang}: read-only toast key`);
         }
         assert(ctx.T.ru['admin.attendance.carried.title'].startsWith('Перенесено из'), 'ru tooltip text per PRD');
