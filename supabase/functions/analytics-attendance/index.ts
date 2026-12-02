@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { resolveStudentParam, studentCodeLookup } from '../students-api/students-logic.mjs'
+import { fetchAll, monthRange } from './attendance-logic.mjs'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -74,12 +75,13 @@ serve(async (req) => {
       const branchId = p('branch_id')
       if (!branchId) return json({ success: false, error: 'branch_id required' }, 400)
       
-      let query = supabase.from('attendance').select('student_id, status').eq('branch_id', branchId)
-      if (p('schedule_type')) query = query.eq('schedule_type', p('schedule_type'))
-      if (p('from')) query = query.gte('attendance_date', p('from'))
-      if (p('to')) query = query.lte('attendance_date', p('to'))
-      const { data, error } = await query
-      if (error) throw error
+      const data = await fetchAll(() => {
+        let query = supabase.from('attendance').select('student_id, status').eq('branch_id', branchId)
+        if (p('schedule_type')) query = query.eq('schedule_type', p('schedule_type'))
+        if (p('from')) query = query.gte('attendance_date', p('from'))
+        if (p('to')) query = query.lte('attendance_date', p('to'))
+        return query.order('id')
+      })
 
       const studentStats: Record<string, { total: number; present: number }> = {}
       for (const r of data || []) {
@@ -105,17 +107,15 @@ serve(async (req) => {
       const year = p('year')
       const month = p('month')
       
-      let query = supabase.from('attendance').select('status, schedule_type, student_id')
-      if (branchId) query = query.eq('branch_id', branchId)
-      if (year && month) {
-        const from = `${year}-${month.padStart(2, '0')}-01`
-        const to = `${year}-${month.padStart(2, '0')}-31`
-        query = query.gte('attendance_date', from).lte('attendance_date', to)
-      }
-      const { data, error } = await query
-      if (error) throw error
+      const range = year && month ? monthRange(year, month) : null
+      if (year && month && !range) return json({ success: false, error: 'invalid year/month' }, 400)
+      const rows = await fetchAll(() => {
+        let query = supabase.from('attendance').select('status, schedule_type, student_id')
+        if (branchId) query = query.eq('branch_id', branchId)
+        if (range) query = query.gte('attendance_date', range.from).lte('attendance_date', range.to)
+        return query.order('id')
+      })
 
-      const rows = data || []
       const statusCounts: Record<string, number> = {}
       const bySchedule: Record<string, number> = {}
       const uniqueStudents = new Set<string>()
@@ -142,11 +142,12 @@ serve(async (req) => {
       const threshold = parseInt(p('threshold') || '70')
       if (!branchId) return json({ success: false, error: 'branch_id required' }, 400)
 
-      let query = supabase.from('attendance').select('student_id, status').eq('branch_id', branchId)
-      if (p('from')) query = query.gte('attendance_date', p('from'))
-      if (p('to')) query = query.lte('attendance_date', p('to'))
-      const { data, error } = await query
-      if (error) throw error
+      const data = await fetchAll(() => {
+        let query = supabase.from('attendance').select('student_id, status').eq('branch_id', branchId)
+        if (p('from')) query = query.gte('attendance_date', p('from'))
+        if (p('to')) query = query.lte('attendance_date', p('to'))
+        return query.order('id')
+      })
 
       const stats: Record<string, { total: number; present: number }> = {}
       for (const r of data || []) {
@@ -176,13 +177,14 @@ serve(async (req) => {
       const month = p('month')
       if (!branchId || !year || !month) return json({ success: false, error: 'branch_id, year, month required' }, 400)
 
-      const from = `${year}-${month.padStart(2, '0')}-01`
-      const to = `${year}-${month.padStart(2, '0')}-31`
-      let query = supabase.from('attendance').select('attendance_date, student_id, students(student_code), status, schedule_type, time_slot')
-        .eq('branch_id', branchId).gte('attendance_date', from).lte('attendance_date', to)
-      if (p('schedule_type')) query = query.eq('schedule_type', p('schedule_type'))
-      const { data, error } = await query.order('attendance_date', { ascending: true })
-      if (error) throw error
+      const range = monthRange(year, month)
+      if (!range) return json({ success: false, error: 'invalid year/month' }, 400)
+      const data = await fetchAll(() => {
+        let query = supabase.from('attendance').select('attendance_date, student_id, students(student_code), status, schedule_type, time_slot')
+          .eq('branch_id', branchId).gte('attendance_date', range.from).lte('attendance_date', range.to)
+        if (p('schedule_type')) query = query.eq('schedule_type', p('schedule_type'))
+        return query.order('attendance_date', { ascending: true }).order('id')
+      })
 
       // Group by date
       const calendar: Record<string, any[]> = {}
