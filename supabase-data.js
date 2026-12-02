@@ -2344,71 +2344,6 @@ const supabaseData = {
     // ============================================
 
     /**
-     * Get attendance records with filters
-     * @param {Object} filters - Filter options
-     * @param {string} filters.branchId - Branch UUID (required)
-     * @param {string} filters.scheduleType - 'mon_wed', 'tue_thu', or 'sat_sun'
-     * @param {string} filters.timeSlot - Time slot string (e.g., '10:00-11:00')
-     * @param {number} filters.year - Year (e.g., 2025)
-     * @param {number} filters.month - Month (1-12)
-     * @returns {Array} Attendance records with student info
-     */
-    async getAttendance(filters = {}) {
-        const { branchId, scheduleType, timeSlot, year, month } = filters;
-
-        if (!branchId) {
-            console.error('Branch ID is required for attendance query');
-            return [];
-        }
-
-        let query = window.supabaseClient
-            .from('attendance')
-            .select(`
-                *,
-                student:students(id, student_code, first_name, last_name)
-            `)
-            .eq('branch_id', branchId)
-            .order('attendance_date', { ascending: true });
-
-        if (scheduleType) {
-            query = query.eq('schedule_type', scheduleType);
-        }
-
-        if (timeSlot) {
-            query = query.eq('time_slot', timeSlot);
-        }
-
-        // Filter by year and month if provided
-        if (year && month) {
-            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-            const endDate = new Date(year, month, 0).toISOString().split('T')[0]; // Last day of month
-            query = query.gte('attendance_date', startDate).lte('attendance_date', endDate);
-        }
-
-        const { data, error } = await query;
-
-        if (error) {
-            console.error('Error fetching attendance:', error);
-            return [];
-        }
-
-        return data.map(record => ({
-            id: record.id,
-            studentId: record.student_id,
-            studentFirstName: record.student?.first_name || '',
-            studentLastName: record.student?.last_name || '',
-            branchId: record.branch_id,
-            attendanceDate: record.attendance_date,
-            scheduleType: record.schedule_type,
-            timeSlot: record.time_slot,
-            status: record.status,
-            notes: record.notes,
-            createdAt: record.created_at,
-            updatedAt: record.updated_at
-        }));
-    },
-
-    /**
      * Get students with their attendance for a specific branch/schedule/month
      * Returns a structure optimized for calendar rendering
      */
@@ -2906,27 +2841,6 @@ const supabaseData = {
         return rates
             .filter(r => r.totalSessions >= 3 && r.attendanceRate < threshold)
             .sort((a, b) => a.attendanceRate - b.attendanceRate);
-    },
-
-    /**
-     * Get distinct time slots used for a branch/schedule
-     */
-    async getAttendanceTimeSlots(branchId, scheduleType) {
-        const { data, error } = await window.supabaseClient
-            .from('attendance')
-            .select('time_slot')
-            .eq('branch_id', branchId)
-            .eq('schedule_type', scheduleType)
-            .not('time_slot', 'is', null);
-
-        if (error) {
-            console.error('Error fetching time slots:', error);
-            return [];
-        }
-
-        // Get unique time slots
-        const uniqueSlots = [...new Set(data.map(d => d.time_slot))].filter(Boolean);
-        return uniqueSlots.sort();
     },
 
     // ============================================
