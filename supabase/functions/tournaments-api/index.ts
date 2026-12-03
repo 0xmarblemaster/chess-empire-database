@@ -22,6 +22,12 @@ const corsHeaders = {
 // CHESS_EMPIRE_READONLY_KEY holds the external agent's full-access key (ce-wr-…62df);
 // it gets tournament writes too.
 const API_KEYS = [Deno.env.get('CHESS_EMPIRE_API_KEY') ?? '', Deno.env.get('CHESS_EMPIRE_READONLY_KEY') ?? ''].filter((k) => k !== '')
+// students-api write-list keys (AmoCRM, Chesster backend): read-only access to
+// the WhatsApp confirmation feed — never register / delete.
+const FEED_KEYS = (Deno.env.get('CHESS_EMPIRE_WRITE_KEY') ?? '')
+  .split(',')
+  .map((k) => k.trim())
+  .filter((k) => k !== '')
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const CE_SECRET_KEY = Deno.env.get('CE_SECRET_KEY') ?? ''
 const DB_KEY = CE_SECRET_KEY || SERVICE_ROLE_KEY
@@ -63,6 +69,10 @@ function isUuid(s: string | null | undefined): boolean {
 
 function authorized(req: Request): boolean {
   return API_KEYS.includes(req.headers.get('x-api-key') ?? '')
+}
+
+function feedAuthorized(req: Request): boolean {
+  return authorized(req) || FEED_KEYS.includes(req.headers.get('x-api-key') ?? '')
 }
 
 // Pull the source label from the inbound header. Anything outside the enum
@@ -749,7 +759,7 @@ async function deleteRegistration(ctx: Ctx, registrationId: string): Promise<Res
 // after since_seq (students + guests, site + admin), each with the delivery
 // target and the Russian message. Polling contract in README-API.md.
 async function getRegistrationEvents(ctx: Ctx, url: URL): Promise<Response> {
-  if (!authorized(ctx.req)) return err('unauthorized', 401)
+  if (!feedAuthorized(ctx.req)) return err('unauthorized', 401)
   const sinceRaw = url.searchParams.get('since_seq') ?? '0'
   const limitRaw = url.searchParams.get('limit') ?? '100'
   if (!/^\d+$/.test(sinceRaw) || !/^\d+$/.test(limitRaw)) return err('invalid_input', 400)
@@ -771,7 +781,7 @@ async function getRegistrationEvents(ctx: Ctx, url: URL): Promise<Response> {
 
 // Key-gated: notification payload of one live registration (contains phones).
 async function getRegistration(ctx: Ctx, registrationId: string): Promise<Response> {
-  if (!authorized(ctx.req)) return err('unauthorized', 401)
+  if (!feedAuthorized(ctx.req)) return err('unauthorized', 401)
   if (!isUuid(registrationId)) return err('invalid_input', 400)
 
   const { data, error } = await ctx.supabase.rpc('registration_notification_payload', {

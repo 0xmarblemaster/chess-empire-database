@@ -545,7 +545,7 @@ registration path can skip them. The feed starts empty (no backfill).
 | `GET` | `/registrations/events?since_seq=0&limit=100` | Events with `seq > since_seq`, oldest first. `since_seq` must be a non-negative integer (else `400 invalid_input`); `limit` is clamped to 1–500 |
 | `GET` | `/registrations/:registration_id` | `{ ok, registration, delivery, message }` for one live registration (`404 not_found` once deleted) |
 
-Both require `x-api-key` (`401 unauthorized` otherwise).
+Both require `x-api-key` (`401 unauthorized` otherwise). Accepted: the tournament keys **and** the students-api write keys (`CHESS_EMPIRE_WRITE_KEY` — AmoCRM, Chesster backend). Write keys can only read these two routes; registering and deleting stay tournament-key only.
 
 ### Polling contract
 
