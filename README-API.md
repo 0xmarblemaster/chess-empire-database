@@ -552,9 +552,12 @@ Both require `x-api-key` (`401 unauthorized` otherwise).
 1. Start with `since_seq = 0`; persist `last_seq` from every response.
 2. Poll every **60 s** with `since_seq = <stored last_seq>`.
 3. While `has_more` is `true`, call again **immediately** with the new `last_seq`.
-4. `seq` is strictly increasing; process events in order. A registration that
-   is created and cancelled between two polls shows up as two events —
-   `still_registered` tells you whether it currently exists.
+4. `seq` is strictly increasing; process events in order. Events become
+   visible in `seq` order (migration 116 serialises writers), so storing
+   `last_seq` never skips one that was still being written. Gaps in `seq`
+   (rolled-back registrations) are normal.
+5. A registration that is created and cancelled between two polls shows up as
+   two events — `still_registered` tells you whether it currently exists.
 
 ### Test mode — who receives the message
 
