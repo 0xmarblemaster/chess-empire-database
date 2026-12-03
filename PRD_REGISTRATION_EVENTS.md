@@ -4,8 +4,9 @@ Goal: an external agent with the Chess Empire API key can, in ONE call, get ever
 tournament registration and every cancellation (students AND guests, site AND admin),
 with everything needed to write and send a WhatsApp confirmation: registration id,
 created time, participant name, parent/guest phone, tournament (name, league = "group"),
-branch + address, date, start time, ~2h duration. Sending stays in TEST mode
-(only to one allowlisted number) until we flip a flag.
+branch + address, date, start time, ~2h duration. The DB/API only supplies data;
+the external agent does the sending. (Update 2026-12-03: the test-mode gate was removed —
+send_to is always the real normalized phone.)
 
 Repo: this worktree (/tmp/ced-wa, branch feat/registration-events off origin/main).
 DO NOT apply anything to the live database, do NOT deploy, do NOT push. Files + tests + commits only.

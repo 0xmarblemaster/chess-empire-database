@@ -559,18 +559,17 @@ Both require `x-api-key` (`401 unauthorized` otherwise). Accepted: the tournamen
 5. A registration that is created and cancelled between two polls shows up as
    two events — `still_registered` tells you whether it currently exists.
 
-### Test mode — who receives the message
+### Contact phone (`delivery`)
 
-`delivery` says where to send. **Send ONLY to `delivery.send_to`; `null` means
-do not send** (`skip_reason` says why).
+Chess Empire only supplies data: the registration, the contact phone and a
+ready-made Russian text. It does **not** send WhatsApp messages and does not
+hold anything back — sending is entirely up to the external agent.
 
-| `WHATSAPP_NOTIFY_MODE` | `send_to` |
+| Field | Meaning |
 |---|---|
-| unset / anything but `live` (default: `test`) | `WHATSAPP_TEST_PHONE`, normalized — never the parent / guest. `null` + `skip_reason: "test_phone_not_set"` when unset |
-| `live` | The normalized parent phone (students) or guest phone. `null` + `skip_reason: "no_phone"` when missing |
-
-`original_phone` is always the raw stored phone, so the message can be checked
-in test mode. Switching to live is an env change on the edge function only.
+| `send_to` | Normalized parent phone (students) or guest phone, e.g. `+77011234567` |
+| `original_phone` | Raw stored phone |
+| `skip_reason` | `"no_phone"` — present only when `send_to` is `null` (no usable phone on file) |
 
 ### Example
 
@@ -582,7 +581,6 @@ curl 'https://app.chessempire.kz/api/tournaments-api/registrations/events?since_
 ```json
 {
   "ok": true,
-  "mode": "test",
   "events": [
     {
       "seq": 1,
@@ -602,7 +600,7 @@ curl 'https://app.chessempire.kz/api/tournaments-api/registrations/events?since_
                         "estimated_duration_minutes": 120 },
         "branch": { "id": "a046…", "name": "Гагарина", "address": "пр. Гагарина 1" }
       },
-      "delivery": { "mode": "test", "send_to": "+77770000000", "original_phone": "8 (701) 123-45-67" },
+      "delivery": { "send_to": "+77011234567", "original_phone": "8 (701) 123-45-67" },
       "message": { "ru": "Здравствуйте! Алия Ким зарегистрирован(а) на турнир «Кубок Декабря» (Лига B), Гагарина (пр. Гагарина 1). Дата: 05.12.2026, начало в 14:30. Продолжительность — около 2 часов (до ~16:30). Chess Empire" }
     },
     {
@@ -612,7 +610,7 @@ curl 'https://app.chessempire.kz/api/tournaments-api/registrations/events?since_
       "still_registered": false,
       "payload": { "participant": { "type": "guest", "full_name": "Гость Тестов", "…": "…" },
                    "contact": { "phone": "+7 702 000 00 02", "phone_source": "guest_contact", "email": null }, "…": "…" },
-      "delivery": { "mode": "test", "send_to": "+77770000000", "original_phone": "+7 702 000 00 02" },
+      "delivery": { "send_to": "+77020000002", "original_phone": "+7 702 000 00 02" },
       "message": { "ru": "Здравствуйте! Регистрация Гость Тестов на турнир «Кубок Декабря» (05.12.2026) отменена. Chess Empire" }
     }
   ],

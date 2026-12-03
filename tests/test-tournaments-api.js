@@ -157,20 +157,19 @@ function handlerBody(name) {
 const EVENTS_FN = handlerBody('getRegistrationEvents');
 const REG_FN = handlerBody('getRegistration');
 assert(/import \{[^}]*decorateEvent[^}]*\} from '\.\/notify-logic\.mjs'/.test(FN), 'imports decorateEvent from ./notify-logic.mjs');
-assert(/Deno\.env\.get\('WHATSAPP_NOTIFY_MODE'\) \?\? 'test'/.test(FN), "WHATSAPP_NOTIFY_MODE defaults to 'test'");
-assert(/Deno\.env\.get\('WHATSAPP_TEST_PHONE'\) \?\? null/.test(FN), 'WHATSAPP_TEST_PHONE unset by default');
+assert(!/WHATSAPP_NOTIFY_MODE|WHATSAPP_TEST_PHONE|test_phone_not_set/.test(FN), 'no WhatsApp test-mode gate: the API always returns the real phone');
 assert(/path === '\/registrations\/events'/.test(FN), 'routes GET /registrations/events');
 assert(/method === 'GET' && \(m = matchPath\('\/registrations\/:registration_id'/.test(FN), 'routes GET /registrations/:registration_id');
 const evRoute = FN.indexOf("path === '/registrations/events'");
 const regGetRoute = FN.indexOf("method === 'GET' && (m = matchPath('/registrations/:registration_id'");
 assert(evRoute > 0 && regGetRoute > evRoute, '/registrations/events is matched before /registrations/:registration_id');
-assert(/^\s*if \(!authorized\(ctx\.req\)\) return err\('unauthorized', 401\)/m.test(EVENTS_FN), 'events feed is key-gated (401)');
-assert(/^\s*if \(!authorized\(ctx\.req\)\) return err\('unauthorized', 401\)/m.test(REG_FN), 'GET registration is key-gated (401)');
+assert(/^\s*if \(!feedAuthorized\(ctx\.req\)\) return err\('unauthorized', 401\)/m.test(EVENTS_FN), 'events feed is key-gated (401)');
+assert(/^\s*if \(!feedAuthorized\(ctx\.req\)\) return err\('unauthorized', 401\)/m.test(REG_FN), 'GET registration is key-gated (401)');
 assert(/\/\^\\d\+\$\/\.test\(sinceRaw\)/.test(EVENTS_FN) && /err\('invalid_input', 400\)/.test(EVENTS_FN),
     'since_seq must be a non-negative integer (400 invalid_input)');
 assert(/rpc\('get_registration_events', \{\s*p_since_seq:[\s\S]*?p_limit:/.test(EVENTS_FN), 'events feed calls rpc get_registration_events');
-assert(/decorateEvent\(e, NOTIFY_OPTS\)/.test(EVENTS_FN), 'every event is decorated with delivery + message');
-assert(/ok\(\{\s*mode: NOTIFY_MODE,\s*events:[\s\S]*last_seq:[\s\S]*has_more:/.test(EVENTS_FN), 'events response is { ok, mode, events, last_seq, has_more }');
+assert(/decorateEvent\(e\)/.test(EVENTS_FN), 'every event is decorated with delivery + message');
+assert(/ok\(\{\s*events:[\s\S]*last_seq:[\s\S]*has_more:/.test(EVENTS_FN), 'events response is { ok, events, last_seq, has_more }');
 assert(/rpc\('registration_notification_payload', \{\s*p_registration_id: registrationId/.test(REG_FN), 'GET registration calls rpc registration_notification_payload');
 assert(/if \(!data\) return err\('not_found', 404\)/.test(REG_FN), 'GET registration → 404 not_found when payload is null');
 assert(/isUuid\(registrationId\)/.test(REG_FN), 'GET registration validates the uuid');
@@ -224,7 +223,7 @@ assert(/\/register/.test(README), 'README mentions register route');
 assert(/openapi/i.test(README), 'README mentions OpenAPI');
 assert(/\/registrations\/events/.test(README), 'README documents GET /registrations/events');
 assert(/every \*\*60 s\*\*/.test(README) && /has_more/.test(README), 'README documents the polling contract');
-assert(/Send ONLY to `delivery\.send_to`; `null` means\s+do not send/.test(README), 'README: send ONLY to delivery.send_to, null = do not send');
+assert(/only supplies data/.test(README) && !/WHATSAPP_NOTIFY_MODE|WHATSAPP_TEST_PHONE/.test(README), 'README: API only supplies data, no test-mode env');
 
 // ============================================================================
 // 5. Deploy script

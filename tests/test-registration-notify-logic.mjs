@@ -2,8 +2,8 @@
  * PRD_REGISTRATION_EVENTS.md — supabase/functions/tournaments-api/notify-logic.mjs
  *
  *  - normalizePhone: KZ variants → +7XXXXXXXXXX, other 10–15 digits → +digits.
- *  - deliveryFor: test mode only ever targets the test phone; live targets the
- *    real phone; skip_reason when there is no target.
+ *  - deliveryFor: always the normalized real phone (no test mode / no env gate);
+ *    skip_reason 'no_phone' when there is no usable phone.
  *  - formatDateRu / endTime, null-safe.
  *  - buildMessageRu: created / cancelled, student + guest, missing fields never
  *    print 'null' / 'undefined'.
@@ -59,24 +59,18 @@ check('too short / too long / letters / non-string → null', () => {
 });
 
 console.log('\ndeliveryFor');
-check('default mode is test and never targets the real phone', () => {
-  assert.deepEqual(deliveryFor('87011234567', { testPhone: '+7 777 000 00 00' }),
-    { mode: 'test', send_to: '+77770000000', original_phone: '87011234567' });
-  assert.deepEqual(deliveryFor('87011234567'),
-    { mode: 'test', send_to: null, original_phone: '87011234567', skip_reason: 'test_phone_not_set' });
+check('targets the normalized real phone', () => {
+  assert.deepEqual(deliveryFor('8 701 123 45 67'),
+    { send_to: '+77011234567', original_phone: '8 701 123 45 67' });
 });
-check('unknown mode behaves as test', () => {
-  assert.equal(deliveryFor('87011234567', { mode: 'LIVE', testPhone: null }).send_to, null);
-  assert.equal(deliveryFor('87011234567', { mode: 'prod', testPhone: '87770000000' }).send_to, '+77770000000');
+check('ignores any legacy mode / testPhone options', () => {
+  assert.deepEqual(deliveryFor('87011234567', { mode: 'test', testPhone: '87770000000' }),
+    { send_to: '+77011234567', original_phone: '87011234567' });
 });
-check('live mode targets the normalized real phone', () => {
-  assert.deepEqual(deliveryFor('8 701 123 45 67', { mode: 'live', testPhone: '87770000000' }),
-    { mode: 'live', send_to: '+77011234567', original_phone: '8 701 123 45 67' });
-});
-check('live mode without a usable phone → no_phone', () => {
-  assert.deepEqual(deliveryFor(null, { mode: 'live' }),
-    { mode: 'live', send_to: null, original_phone: null, skip_reason: 'no_phone' });
-  assert.equal(deliveryFor('abc', { mode: 'live' }).skip_reason, 'no_phone');
+check('no usable phone → no_phone', () => {
+  assert.deepEqual(deliveryFor(null),
+    { send_to: null, original_phone: null, skip_reason: 'no_phone' });
+  assert.equal(deliveryFor('abc').skip_reason, 'no_phone');
 });
 
 console.log('\nformatDateRu / endTime');
@@ -125,15 +119,15 @@ check('empty / null payload never prints null or undefined', () => {
 console.log('\ndecorateEvent');
 check('adds delivery + message, keeps the event fields', () => {
   const evt = { seq: 7, event: 'cancelled', occurred_at: 'x', registration_id: 'r', still_registered: false, payload: GUEST };
-  const out = decorateEvent(evt, { mode: 'test', testPhone: '87770000000' });
+  const out = decorateEvent(evt);
   assert.equal(out.seq, 7);
   assert.equal(out.payload, GUEST);
-  assert.deepEqual(out.delivery, { mode: 'test', send_to: '+77770000000', original_phone: '+7 702 000 00 02' });
+  assert.deepEqual(out.delivery, { send_to: '+77020000002', original_phone: '+7 702 000 00 02' });
   assert.equal(out.message.ru, buildMessageRu(GUEST, 'cancelled'));
   assert.ok(!('delivery' in evt), 'input event not mutated');
 });
 check('event without payload: no phone, still a message', () => {
-  const out = decorateEvent({ seq: 1, event: 'created', payload: null }, { mode: 'live' });
+  const out = decorateEvent({ seq: 1, event: 'created', payload: null });
   assert.equal(out.delivery.skip_reason, 'no_phone');
   noNullish(out.message.ru);
 });

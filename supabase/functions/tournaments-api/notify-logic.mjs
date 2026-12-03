@@ -4,9 +4,9 @@
 // No Deno APIs and no dependencies: imported by index.ts and unit-tested under
 // Node (tests/test-registration-notify-logic.mjs).
 //
-// Delivery is TEST mode unless WHATSAPP_NOTIFY_MODE = 'live': the message goes
-// only to WHATSAPP_TEST_PHONE, never to the parent / guest. send_to = null
-// means "do not send".
+// The database only supplies data: send_to is the normalized parent phone
+// (students) or guest phone. Sending is the external agent's job; send_to =
+// null only means there is no usable phone on file.
 
 // '+7XXXXXXXXXX' for KZ numbers (8XXXXXXXXXX / 7XXXXXXXXXX / +7…); otherwise
 // '+' + digits for 10–15 digits; else null. Spaces, dots, dashes and parens
@@ -24,11 +24,10 @@ export function normalizePhone(raw) {
   return null;
 }
 
-export function deliveryFor(phone, { mode, testPhone } = {}) {
-  const live = mode === 'live';
-  const send_to = normalizePhone(live ? phone : testPhone);
-  const delivery = { mode: live ? 'live' : 'test', send_to, original_phone: phone ?? null };
-  if (!send_to) delivery.skip_reason = live ? 'no_phone' : 'test_phone_not_set';
+export function deliveryFor(phone) {
+  const send_to = normalizePhone(phone);
+  const delivery = { send_to, original_phone: phone ?? null };
+  if (!send_to) delivery.skip_reason = 'no_phone';
   return delivery;
 }
 
@@ -72,10 +71,10 @@ export function buildMessageRu(payload, eventType) {
     ` Продолжительность — около 2 часов${end ? ` (до ~${end})` : ''}. Chess Empire`;
 }
 
-export function decorateEvent(evt, opts) {
+export function decorateEvent(evt) {
   return {
     ...evt,
-    delivery: deliveryFor(evt.payload?.contact?.phone ?? null, opts),
+    delivery: deliveryFor(evt.payload?.contact?.phone ?? null),
     message: { ru: buildMessageRu(evt.payload, evt.event) },
   };
 }

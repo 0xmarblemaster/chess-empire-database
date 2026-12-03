@@ -32,13 +32,6 @@ const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const CE_SECRET_KEY = Deno.env.get('CE_SECRET_KEY') ?? ''
 const DB_KEY = CE_SECRET_KEY || SERVICE_ROLE_KEY
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
-// WhatsApp confirmations: anything but 'live' is test mode — messages target
-// WHATSAPP_TEST_PHONE only, never the parent / guest.
-const NOTIFY_OPTS = {
-  mode: Deno.env.get('WHATSAPP_NOTIFY_MODE') ?? 'test',
-  testPhone: Deno.env.get('WHATSAPP_TEST_PHONE') ?? null,
-}
-const NOTIFY_MODE = NOTIFY_OPTS.mode === 'live' ? 'live' : 'test'
 
 const REASONS = [
   'unauthorized', 'not_found', 'closed', 'full',
@@ -224,12 +217,11 @@ const OPENAPI_SPEC = {
       },
       Delivery: {
         type: 'object',
-        description: "Where to send. Send ONLY to send_to; null = do not send. Test mode (default) targets WHATSAPP_TEST_PHONE, never the real phone.",
+        description: 'Contact phone for the confirmation. The API only supplies data; sending is up to the client. null = no usable phone on file.',
         properties: {
-          mode: { type: 'string', enum: ['test', 'live'] },
-          send_to: { type: 'string', nullable: true, example: '+77011234567' },
-          original_phone: { type: 'string', nullable: true },
-          skip_reason: { type: 'string', enum: ['no_phone', 'test_phone_not_set'], description: 'Present only when send_to is null' },
+          send_to: { type: 'string', nullable: true, example: '+77011234567', description: 'Normalized parent phone (students) or guest phone' },
+          original_phone: { type: 'string', nullable: true, description: 'Raw stored phone' },
+          skip_reason: { type: 'string', enum: ['no_phone'], description: 'Present only when send_to is null' },
         },
       },
       RegistrationEvent: {
@@ -355,7 +347,7 @@ const OPENAPI_SPEC = {
     '/registrations/events': {
       get: {
         summary: 'WhatsApp confirmation feed: every registration created / cancelled after since_seq (students + guests, site + admin)',
-        description: 'Polling contract: store last_seq; poll every 60s with since_seq = last_seq; while has_more is true call again immediately. Start at since_seq = 0. Send ONLY to delivery.send_to (null = do not send).',
+        description: 'Polling contract: store last_seq; poll every 60s with since_seq = last_seq; while has_more is true call again immediately. Start at since_seq = 0. delivery.send_to is the normalized contact phone (null = no usable phone).',
         security: [{ ApiKeyAuth: [] }],
         parameters: [
           { name: 'since_seq', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
@@ -366,7 +358,6 @@ const OPENAPI_SPEC = {
             type: 'object',
             properties: {
               ok: { type: 'boolean' },
-              mode: { type: 'string', enum: ['test', 'live'] },
               events: { type: 'array', items: { $ref: '#/components/schemas/RegistrationEvent' } },
               last_seq: { type: 'integer', format: 'int64' },
               has_more: { type: 'boolean' },
@@ -756,8 +747,8 @@ async function deleteRegistration(ctx: Ctx, registrationId: string): Promise<Res
 }
 
 // Key-gated WhatsApp confirmation feed: every registration created / cancelled
-// after since_seq (students + guests, site + admin), each with the delivery
-// target and the Russian message. Polling contract in README-API.md.
+// after since_seq (students + guests, site + admin), each with the contact
+// phone and the Russian message. Polling contract in README-API.md.
 async function getRegistrationEvents(ctx: Ctx, url: URL): Promise<Response> {
   if (!feedAuthorized(ctx.req)) return err('unauthorized', 401)
   const sinceRaw = url.searchParams.get('since_seq') ?? '0'
@@ -772,8 +763,7 @@ async function getRegistrationEvents(ctx: Ctx, url: URL): Promise<Response> {
 
   const feed = (data || {}) as { events?: Record<string, unknown>[]; last_seq?: number; has_more?: boolean }
   return ok({
-    mode: NOTIFY_MODE,
-    events: (feed.events || []).map((e) => decorateEvent(e, NOTIFY_OPTS)),
+    events: (feed.events || []).map((e) => decorateEvent(e)),
     last_seq: feed.last_seq ?? Number(sinceRaw),
     has_more: !!feed.has_more,
   })
@@ -792,7 +782,7 @@ async function getRegistration(ctx: Ctx, registrationId: string): Promise<Respon
 
   return ok({
     registration: data,
-    delivery: deliveryFor(data.contact?.phone ?? null, NOTIFY_OPTS),
+    delivery: deliveryFor(data.contact?.phone ?? null),
     message: { ru: buildMessageRu(data, 'created') },
   })
 }
