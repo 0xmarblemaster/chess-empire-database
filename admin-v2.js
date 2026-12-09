@@ -5413,9 +5413,7 @@ async function loadUploadHistory(forceRefresh = false) {
         let uploadersById = {};
         if (uploaderIds.length > 0) {
             const { data: users, error: usersErr } = await window.supabaseClient
-                .from('users')
-                .select('id,email')
-                .in('id', uploaderIds);
+                .rpc('admin_get_user_emails', { p_ids: uploaderIds });
             if (!usersErr && Array.isArray(users)) {
                 for (const u of users) uploadersById[u.id] = u.email;
             }

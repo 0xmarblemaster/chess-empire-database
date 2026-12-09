@@ -116,8 +116,17 @@ assert(/order\('uploaded_at',\s*\{\s*ascending:\s*false\s*\}\)[\s\S]{0,40}\.limi
     'loadUploadHistory orders desc + limits to 200');
 assert(/UPLOAD_HISTORY_CACHE_TTL_MS\s*=\s*60\s*\*\s*1000/.test(JS),
     '60-second cache constant present');
-assert(/\.from\('users'\)[\s\S]{0,200}\.in\('id', uploaderIds\)/.test(JS),
-    'uploader emails are batch-fetched via users(id,email).in(id, uploaderIds)');
+assert(/\.rpc\('admin_get_user_emails', \{ p_ids: uploaderIds \}\)/.test(JS),
+    'uploader emails are batch-fetched via admin_get_user_emails RPC');
+assert(!/\.from\('users'\)/.test(JS),
+    'admin-v2.js no longer reads the public.users view (migration 109)');
+const MIG109 = fs.readFileSync(path.join(ROOT, 'supabase/migrations/109_admin_user_emails_rpc.sql'), 'utf8');
+assert(/SECURITY DEFINER[\s\S]*SET search_path = ''/.test(MIG109) && /role = 'admin'/.test(MIG109),
+    'migration 109 RPC is SECURITY DEFINER, pinned search_path, admin-gated');
+assert(/REVOKE ALL ON FUNCTION public\.admin_get_user_emails\(uuid\[\]\) FROM PUBLIC, anon/.test(MIG109),
+    'migration 109 RPC is not callable by anon');
+assert(/REVOKE ALL ON public\.users FROM PUBLIC, anon, authenticated/.test(MIG109),
+    'migration 109 revokes public.users from authenticated');
 assert(/window\.csvImportFile/.test(JS),
     'window.csvImportFile referenced (commitRatingUpload reads filename)');
 assert(/importStudentRatings\(ratingsToImport,\s*sourceFilename\)/.test(JS),
