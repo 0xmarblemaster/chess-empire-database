@@ -430,13 +430,23 @@ document.addEventListener('languagechange', () => {
     lucide.createIcons();
 });
 
+// Branches whose students stay fully active but are left out of the
+// headline "Active Students" count (and nav badge).
+const ACTIVE_COUNT_EXCLUDED_BRANCHES = ['Детский Дом'];
+
+function countHeadlineActiveStudents(list) {
+    return (list || []).filter(s =>
+        s.status === 'active' && !ACTIVE_COUNT_EXCLUDED_BRANCHES.includes(s.branch)
+    ).length;
+}
+
 // Load statistics
 function loadStatistics() {
     const totalStudents = students.length;
     const totalCoaches = coaches.length;
     const uniqueBranches = [...new Set(branches.map(b => b.name))];
     const totalBranches = uniqueBranches.length;
-    const activeStudents = students.filter(s => s.status === 'active').length;
+    const activeStudents = countHeadlineActiveStudents(students);
 
     // Update main stats
     const totalStudentsElement = document.getElementById('totalStudents');
